@@ -5,7 +5,7 @@ import { Slots } from '../shared/slots.ts';
 import { connect, endpoint } from './browsers.ts';
 import { codeLogin, codesUsable } from './code.ts';
 import { handover } from './handover.ts';
-import { Limiter } from './limiter.ts';
+import { Limiter, rejected } from './limiter.ts';
 import { passkeyLogin } from './passkey.ts';
 import { passwordLogin } from './password.ts';
 import { dismissDialogs, MainDocument, sameSite, settled, Traffic } from './site.ts';
@@ -82,9 +82,8 @@ export class LoginService {
       } catch (error) {
         status = error instanceof LoginStop ? error.status : 'failed';
       }
-      // Only a rejection by the site counts toward the pause; a page without a login form or a timeout is no attempt.
-      if (status === 'logged_in') this.limiter.verified(key);
-      else if (sent && status === 'wrong_credentials') this.limiter.unverified(key);
+      if (status === 'logged_in') this.limiter.succeeded(key);
+      else if (sent && rejected(status)) this.limiter.failed(key);
       // The password may have been changed a minute ago. A new try only for a new version, never the same one again.
       if (status === 'wrong_credentials' && !signal.aborted && (await this.o.store.changed(secret, signal, trace).catch(() => false))) return 'try_again';
       return status;

@@ -21,7 +21,7 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 	return s.b.Write(p)
 }
 
-// take liefert alle Zeilen seit dem letzten Aufruf.
+// take returns all lines since the last call.
 func (s *syncBuffer) take() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -41,26 +41,26 @@ func TestWarnSummary(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var l warner
 		for range 250 {
-			l.warn("abgelehnt")
+			l.warn("rejected")
 		}
 		if n := len(log.take()); n != maxWarns {
-			t.Fatalf("%d Zeilen", n)
+			t.Fatalf("%d lines", n)
 		}
 		time.Sleep(warnWindow)
 		synctest.Wait()
-		if got := log.take(); len(got) != 1 || !strings.Contains(got[0], "anzahl=240") {
+		if got := log.take(); len(got) != 1 || !strings.Contains(got[0], "count=240") {
 			t.Fatal(got)
 		}
-		l.warn("abgelehnt")
+		l.warn("rejected")
 		time.Sleep(2 * warnWindow)
 		synctest.Wait()
-		if got := log.take(); len(got) != 1 || !strings.Contains(got[0], "abgelehnt") || strings.Contains(got[0], "anzahl") {
-			t.Fatal("neues Fenster:", got)
+		if got := log.take(); len(got) != 1 || !strings.Contains(got[0], "rejected") || strings.Contains(got[0], "count") {
+			t.Fatal("new window:", got)
 		}
 	})
 }
 
-// Alle Wege, auf denen Unangemeldete eine Warnung auslösen, teilen sich die Grenze.
+// All ways in which visitors without a session cause a warning share the limit.
 func TestRejectedLoginsDoNotFloodLog(t *testing.T) {
 	e := newEnv(t)
 	log := captureLog(t)
@@ -73,7 +73,7 @@ func TestRejectedLoginsDoNotFloodLog(t *testing.T) {
 		b.do("POST", "/api/register/begin", []byte(`{"code":"00000000000000000000"}`))
 	}
 	if got := log.take(); len(got) != maxWarns {
-		t.Fatalf("%d Zeilen: %v", len(got), got)
+		t.Fatalf("%d lines: %v", len(got), got)
 	}
 }
 

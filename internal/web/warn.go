@@ -11,8 +11,8 @@ const (
 	warnWindow = time.Minute
 )
 
-// warner hält das Log lesbar, wenn jemand mit ungültigen Anmeldungen flutet: höchstens maxWarns Zeilen
-// je Fenster, danach an dessen Ende eine mit der Anzahl der übrigen.
+// warner keeps the log readable when somebody floods Warden with invalid sign-ins: at most maxWarns lines per
+// window, then one line at its end with the number of the others.
 type warner struct {
 	mu   sync.Mutex
 	end  time.Time
@@ -44,5 +44,5 @@ func (l *warner) summary() {
 	n := l.more
 	l.more = 0
 	l.mu.Unlock()
-	slog.Warn("Weitere Anmeldungen abgelehnt", "anzahl", n)
+	slog.Warn("more sign-ins rejected", "count", n)
 }

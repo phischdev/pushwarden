@@ -7,16 +7,17 @@ import (
 	"unicode/utf8"
 )
 
-// maxLines begrenzt gekürzte Texte zusätzlich, sonst schöben Leerzeilen die Knöpfe beliebig weit weg.
+// maxLines also limits truncated text, or blank lines could push the buttons away as far as they like.
 const maxLines = 120
 
-// visible macht unsichtbare und umkehrende Zeichen sichtbar, damit der Text auf der Seite das zeigt,
-// was auch ausgeführt wird. limit begrenzt die Länge in Bytes, 0 heißt unbegrenzt.
+// visible makes invisible and reversing characters visible, so the text on the page shows what will really run.
+// limit is the maximum length in bytes, 0 means no limit.
 func visible(s string, multiline bool, limit int) (out string, cut bool) {
 	return render(s, foreignLetters(s, false), multiline, limit)
 }
 
-// render schreibt s sichtbar aus. foreign nennt die Stellen fremder Buchstaben, siehe foreignLetters.
+// render writes s with hidden characters made visible. foreign holds the positions of foreign letters, see
+// foreignLetters.
 func render(s string, foreign map[int]bool, multiline bool, limit int) (out string, cut bool) {
 	var b strings.Builder
 	var prev rune
@@ -36,7 +37,7 @@ func render(s string, foreign map[int]bool, multiline bool, limit int) (out stri
 			if r == '\n' {
 				lines++
 			}
-		case hidden(r, prev) || marks > 2: // gestapelte Akzente könnten Nachbarzeilen übermalen
+		case hidden(r, prev) || marks > 2: // stacked accents could paint over neighbouring lines
 			piece = fmt.Sprintf("⟨U+%04X⟩", r)
 		case foreign[i]:
 			piece = fmt.Sprintf("⟨%c U+%04X⟩", r, r)
@@ -53,15 +54,15 @@ func render(s string, foreign map[int]bool, multiline bool, limit int) (out stri
 
 func hidden(r, prev rune) bool {
 	switch r {
-	case '\ufe0f': // macht aus einem Symbol ein Emoji, sonst unsichtbar
+	case '\ufe0f': // turns a symbol into an emoji, invisible otherwise
 		return !unicode.Is(unicode.So, prev)
-	case '\u2800', utf8.RuneError: // leeres Braillezeichen; U+FFFD steht für schon verlorene Zeichen
+	case '\u2800', utf8.RuneError: // empty braille character; U+FFFD stands for characters already lost
 		return true
 	}
 	return !unicode.IsPrint(r) || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
-// short ist für Namen und andere einzeilige Angaben.
+// short is for names and other single-line values.
 func short(s string, limit int) string {
 	out, cut := visible(s, false, limit)
 	if cut {
@@ -72,9 +73,9 @@ func short(s string, limit int) string {
 
 func mixedScripts(s string, escaped bool) bool { return len(foreignLetters(s, escaped)) > 0 }
 
-// foreignLetters findet Wörter, die lateinische mit kyrillischen oder griechischen Buchstaben mischen,
-// und nennt die Stellen der selteneren Schrift. So fällt ein kyrillisches а in „mail“ auf, ein
-// russischer Text dagegen nicht. escaped: s ist JSON, das n in \n gehört dann zu keinem Wort.
+// foreignLetters finds words that mix Latin with Cyrillic or Greek letters and returns the positions of the rarer
+// script. So a Cyrillic а in “mail” stands out, but a Russian text does not. escaped: s is JSON, and the n in \n
+// belongs to no word.
 func foreignLetters(s string, escaped bool) map[int]bool {
 	other := func(r rune) bool { return r >= 0x370 && unicode.In(r, unicode.Cyrillic, unicode.Greek) }
 	if strings.IndexFunc(s, other) < 0 {
@@ -110,7 +111,7 @@ func foreignLetters(s string, escaped bool) map[int]bool {
 			foreign = append(foreign, i)
 		case unicode.Is(unicode.Latin, r):
 			latin = append(latin, i)
-		case r == '_' || unicode.In(r, unicode.M, unicode.Nd): // gehören zum Wort
+		case r == '_' || unicode.In(r, unicode.M, unicode.Nd): // part of the word
 		default:
 			flush()
 		}

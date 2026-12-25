@@ -2,7 +2,7 @@
   "name": "warden-probe",
   "version": "1.0.0",
   "private": true,
-  "description": "Harmloser MCP-Server fuer die Abnahme von Airlock; gibt nur Text zurueck",
+  "description": "Harmless MCP server for the demo and Airlock's acceptance test; only returns text",
   "type": "module",
   "dependencies": {
     "@modelcontextprotocol/node": "2.1.1",

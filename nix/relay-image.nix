@@ -1,5 +1,5 @@
-# Kleine Durchreiche (socat) zwischen dem Realm warden und dem Netz upstream (MCP-Server, Agenten), siehe compose.yaml.
-# Nur ein Programm im Image, keine Shell. Ziel und Port stehen je Container in compose.yaml.
+# Small relay (socat) between the realm and the network "upstream" (MCP server, agents), see realm/compose.yaml.
+# A single program in the image, no shell. Target and port are set per container in the Compose file.
 { pkgs }:
 pkgs.dockerTools.buildLayeredImage {
   name = "local/warden-relay";

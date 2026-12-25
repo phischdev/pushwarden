@@ -8,35 +8,36 @@ import (
 	"time"
 )
 
-// Node: ein Knoten einer Regel. Er gilt für alles darunter, jetzt und später.
+// Node is one node of a rule. It applies to everything below it, now and later.
 //
-//	Who:  everyone, group (Name), agent (Name), session (Name des Clients und Session)
-//	What: everything, node („firetv“, „firetv:elevated“), tool (Rohname), call; dazu aus alten Freigaben profile,
-//	provider, tier
+// Who:
+//
+// everyone, group (name), agent (name), session (client name and session) What: everything, node ("firetv",
+// "firetv:elevated"), tool (raw name), call; and from old grants profile, provider, tier
 type Node struct {
 	Kind, Name, Session string
-	// Path: bei tool und call das Werkzeug zum Anzeigen (siehe Request.Path), sonst leer.
+	// Path: for tool and call the tool for display (see Request.Path), otherwise empty.
 	Path string
-	// Login: nur bei „call“, wenn genau dieser Login gemeint ist.
+	// Login: only for "call", if it means exactly this login.
 	Login Login
 }
 
-// Rule ist eine bestehende Freigabe oder Sperre in Airlock. Who und What sind immer gefüllt, auch bei den
-// Freigaben an einer Anfrage, die nur einen Client und ein Ziel kennen (AgentID, Kind, Target).
+// Rule is an existing approval or block in Airlock. Who and What are always set, also for grants made on a
+// request, which know only one client and one target (AgentID, Kind, Target).
 type Rule struct {
 	ID, AgentID, Label, Kind, Target string
-	// TargetPath: wie Node.Path, für Target.
+	// TargetPath: like Node.Path, for Target.
 	TargetPath string
-	// Includes: je Knoten in What, was eine Freigabe dort über includes zusätzlich einschließt.
+	// Includes: for each node in What, what an approval there also includes.
 	Includes  map[string][]string
 	Who, What []Node
-	// RequestID: die Anfrage, bei der sie angelegt wurde; darüber findet Warden Gerät und Sitzung.
+	// RequestID: the request it was created on; Warden uses it to find the device and session.
 	RequestID            string
 	Deny, SessionOnly    bool
 	CreatedAt, ExpiresAt time.Time
 }
 
-// KindAny: Regel über Listen von Knoten (POST /hitl/rules).
+// KindAny is a rule over lists of nodes (POST /hitl/rules).
 const KindAny = "any"
 
 type rawGrant struct {
@@ -69,7 +70,7 @@ type rawWhat struct {
 	Profile  string `json:"profile,omitempty"`
 	Provider string `json:"provider,omitempty"`
 	Tier     string `json:"tier,omitempty"`
-	// Args: die (geschwärzten) Argumente eines Aufrufs, nur in Antworten von Airlock.
+	// Args: the (redacted) arguments of a call, only in answers from Airlock.
 	Args json.RawMessage `json:"args,omitempty"`
 }
 
@@ -118,7 +119,7 @@ func (g rawGrant) rule() Rule {
 	return r
 }
 
-// Display: der Pfad, sonst der Name.
+// Display returns the path, or the name if there is none.
 func (n Node) Display() string {
 	if n.Path != "" {
 		return n.Path
@@ -126,7 +127,7 @@ func (n Node) Display() string {
 	return n.Name
 }
 
-// Display: das Ziel einer Freigabe an einer Anfrage zum Anzeigen.
+// Display returns the target of a grant made on a request.
 func (r Rule) Display() string {
 	if r.TargetPath != "" {
 		return r.TargetPath
@@ -134,7 +135,7 @@ func (r Rule) Display() string {
 	return r.Target
 }
 
-// withPaths trägt zu Werkzeugen den Pfad zum Anzeigen ein, zu Knoten, was sie einschließen.
+// withPaths fills in the display path for tools, and what nodes include.
 func withPaths(p Policy, r Rule) Rule {
 	for i, n := range r.What {
 		switch n.Kind {
@@ -155,12 +156,12 @@ func withPaths(p Policy, r Rule) Rule {
 	return r
 }
 
-// Rules liest alle Freigaben und Sperren.
+// Rules reads all approvals and blocks.
 func (c *Client) Rules(ctx context.Context) ([]Rule, error) {
 	var resp struct {
 		Grants []rawGrant `json:"grants"`
 	}
-	if err := c.getJSON(ctx, "/hitl/grants", &resp); err != nil {
+	if err := c.getJSON(ctx, "/hitl/grants", maxBody, &resp); err != nil {
 		return nil, err
 	}
 	p, _ := c.cachedPolicy(ctx)
@@ -173,8 +174,8 @@ func (c *Client) Rules(ctx context.Context) ([]Rule, error) {
 	return out, nil
 }
 
-// PauseClient sperrt alles für einen Client, dauerhaft. mark kommt in Rule.Label unverändert zurück: Bricht die
-// Verbindung nach dem Absenden ab (ErrUnavailable), lässt sich damit nachsehen, ob die Regel entstanden ist.
+// PauseClient blocks everything for one client, permanently. mark comes back unchanged in Rule.Label: if the
+// connection breaks after sending (ErrUnavailable), it shows whether the rule was created.
 func (c *Client) PauseClient(ctx context.Context, agent, mark string) error {
 	body, err := json.Marshal(map[string]any{
 		"effect": "deny", "who": []rawWho{{Kind: "agent", Agent: agent}}, "what": []rawWhat{{Kind: "everything"}},
@@ -183,21 +184,16 @@ func (c *Client) PauseClient(ctx context.Context, agent, mark string) error {
 	if err != nil {
 		return fmt.Errorf("airlock: %w", err)
 	}
-	status, data, err := c.do(ctx, http.MethodPost, "/hitl/rules", body, maxBody)
-	if err != nil {
-		return unsure(ctx, err)
-	}
-	return c.check(status, data, false)
+	return c.send(ctx, http.MethodPost, "/hitl/rules", body, false)
 }
 
-// approveRule entscheidet eine offene Anfrage mit einer Regel für eine Gruppe oder alle, über genau diesen Aufruf oder
-// einen Knoten. Welcher Aufruf gemeint ist, liest Airlock selbst aus der Anfrage. Wie Approve: genau einmal, nie
-// wiederholt.
+// approveRule decides an open request with a rule for a group or everyone, for exactly this call or a node.
+// Airlock reads from the request which call is meant. Like Approve: exactly once, never repeated.
 func (c *Client) approveRule(ctx context.Context, id string, g Grant) (Approved, error) {
 	what := rawWhat{Kind: "call"}
 	switch {
 	case g.SessionOnly || g.Scope != "call" && g.Scope != "node":
-		return Approved{}, fmt.Errorf("airlock: Umfang %q geht hier nicht", g.Scope)
+		return Approved{}, fmt.Errorf("airlock: scope %q does not work here", g.Scope)
 	case g.Scope == "node":
 		what = rawWhat{Kind: "node", Node: g.Node}
 	}
@@ -206,13 +202,14 @@ func (c *Client) approveRule(ctx context.Context, id string, g Grant) (Approved,
 	case g.Who.Kind == "group" && g.Who.Name != "":
 		who.Group = g.Who.Name
 	case g.Who.Kind == "everyone":
-	// Ein Client oder eine seiner Sitzungen nur bei einem Knoten: Alles andere geht an der Anfrage selbst (Approve).
+	// A single client or one of its sessions only with a node: everything else goes through the request itself
+	// (Approve).
 	case g.Who.Kind == "agent" && g.Who.Name != "" && g.Scope == "node":
 		who.Agent = g.Who.Name
 	case g.Who.Kind == "session" && g.Who.Name != "" && g.Who.Session != "" && g.Scope == "node":
 		who.Agent, who.Session = g.Who.Name, g.Who.Session
 	default:
-		return Approved{}, fmt.Errorf("airlock: Who %q nicht erlaubt", g.Who.Kind)
+		return Approved{}, fmt.Errorf("airlock: who %q not allowed", g.Who.Kind)
 	}
 	effect := "allow"
 	if g.Deny {
@@ -231,7 +228,7 @@ func (c *Client) approveRule(ctx context.Context, id string, g Grant) (Approved,
 		Field string `json:"field"`
 	}
 	if status == 400 && json.Unmarshal(data, &e) == nil && e.Field == "what" {
-		return Approved{}, ErrScopeUnsupported // ältere Airlock-Images kennen „call“ oder „node“ hier nicht
+		return Approved{}, ErrScopeUnsupported // older Airlock images do not know "call" or "node" here
 	}
 	if err := c.check(status, data, true); err != nil {
 		return Approved{}, err
@@ -239,5 +236,5 @@ func (c *Client) approveRule(ctx context.Context, id string, g Grant) (Approved,
 	return approvedFrom(data, id, &g), nil
 }
 
-// MaxRule: „always“. Länger lässt Airlock nicht zu.
+// MaxRule means "always". Airlock allows nothing longer.
 const MaxRule = 10 * 365 * 24 * time.Hour

@@ -1,9 +1,9 @@
-// Weiteren Passkey anlegen (Settings): erst mit einem vorhandenen Passkey bestätigen, dann hier anlegen
-// oder den Link auf einem anderen Gerät öffnen. Der Code im Link gilt einmal und 10 Minuten.
+// Adding another passkey (Settings): first confirm with an existing passkey, then create the new one here or open the
+// link on another device. The code in the link works once and for 10 minutes.
 
 const NS = 'http://www.w3.org/2000/svg';
 
-// qrCode zeichnet die Zeilen vom Server. Immer dunkel auf weiß mit 4 Modulen Rand, sonst scannen manche Kameras nicht.
+// qrCode draws the rows from the server. Always dark on white with a margin of 4 modules, or some cameras fail to scan.
 function qrCode(rows) {
   const n = rows.length + 8, svg = document.createElementNS(NS, 'svg'), path = document.createElementNS(NS, 'path');
   svg.setAttribute('viewBox', `0 0 ${n} ${n}`);
@@ -15,7 +15,7 @@ function qrCode(rows) {
   return svg;
 }
 
-export function addPasskey({ el, button, api, once, say, getPasskey, registerForm, when, done }) {
+export function addPasskey({ el, button, api, once, withPasskey, say, ownForm, when, done }) {
   const box = el('div', { class: 'add-passkey' });
 
   const start = () => box.replaceChildren(
@@ -23,9 +23,8 @@ export function addPasskey({ el, button, api, once, say, getPasskey, registerFor
     button('Continue', 'primary', confirm));
 
   const confirm = () => once(null, { title: 'You confirm this', facts: [['Action', 'Add another passkey']] }, async (signal) => {
-    const options = await api('POST', '/api/passkeys/code/begin');
-    const before = (await api('GET', '/api/passkeys')).passkeys.length;
-    show(await api('POST', '/api/passkeys/code/finish', await getPasskey(options, signal)), before);
+    const before = (await api('GET', '/api/passkeys', undefined, { signal })).passkeys.length;
+    show(await withPasskey('/api/passkeys/code', signal), before);
   });
 
   const share = (link) => async () => {
@@ -38,10 +37,9 @@ export function addPasskey({ el, button, api, once, say, getPasskey, registerFor
   };
 
   function show(c, before) {
-    const here = registerForm(finish, c.code);
     box.replaceChildren(
       el('h3', {}, 'On this device'),
-      el('p', {}, 'For example on a security key.'), here,
+      el('p', {}, 'For example on a security key.'), ownForm(c.code),
       el('h3', {}, 'On another device'),
       el('p', {}, 'Scan this with its camera. The device needs a connection to Warden.'),
       qrCode(c.qr),
@@ -52,9 +50,7 @@ export function addPasskey({ el, button, api, once, say, getPasskey, registerFor
     watch(c, before);
   }
 
-  async function finish() { box.replaceChildren(); await done(); }
-
-  // Hier warten, bis das andere Gerät fertig ist. Endet mit der Frist oder wenn die Ansicht weg ist.
+  // Wait here until the other device is done. Ends with the deadline or when the view is gone.
   function watch(c, before) {
     const mine = box.firstChild, until = Date.now() + 10 * 60000;
     const timer = setInterval(async () => {
@@ -62,7 +58,7 @@ export function addPasskey({ el, button, api, once, say, getPasskey, registerFor
       if (Date.now() > until) { clearInterval(timer); return start(); }
       if (document.hidden) return;
       const n = await api('GET', '/api/passkeys').then((k) => k.passkeys.length, () => 0);
-      if (n > before && box.firstChild === mine && box.isConnected) { clearInterval(timer); await finish(); }
+      if (n > before && box.firstChild === mine && box.isConnected) { clearInterval(timer); await done(); }
     }, 3000);
   }
 

@@ -1,6 +1,7 @@
 package binding
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -23,15 +24,22 @@ func digest(t *testing.T, r airlock.Request, l Level) [32]byte {
 	return d
 }
 
+// sameArgs: ambiguous arguments equal nothing, not even themselves.
+func sameArgs(a, b string) bool {
+	ca, errA := canonical([]byte(a))
+	cb, errB := canonical([]byte(b))
+	return errA == nil && errB == nil && bytes.Equal(ca, cb)
+}
+
 func TestCanonicalEqual(t *testing.T) {
 	for _, c := range [][2]string{
 		{`{"b":1,"a":2}`, ` { "a" : 2, "b" : 1 } `},
 		{`{"x":{"d":[1,{"z":1,"y":2}],"c":null}}`, `{"x":{"c":null,"d":[1,{"y":2,"z":1}]}}`},
-		{`{"a":"ä/"}`, `{"a":"ä/"}`},
-		{`{"a":"😀"}`, `{"a":"😀"}`},
+		{`{"a":"ä/"}`, `{"a":"\u00e4\/"}`},
+		{`{"a":"😀"}`, `{"a":"\ud83d\ude00"}`},
 	} {
-		if digest(t, req(c[0]), Once) != digest(t, req(c[1]), Once) || !SameArgs([]byte(c[0]), []byte(c[1])) {
-			t.Errorf("sollte gleich sein: %s / %s", c[0], c[1])
+		if digest(t, req(c[0]), Once) != digest(t, req(c[1]), Once) || !sameArgs(c[0], c[1]) {
+			t.Errorf("should be equal: %s / %s", c[0], c[1])
 		}
 	}
 }
@@ -50,35 +58,35 @@ func TestCanonicalDifferent(t *testing.T) {
 		{`{"a":"b\",\"c\":\"d"}`, `{"a":"b","c":"d"}`},
 		{`{"a":"<b>"}`, `{"a":"\\u003cb\\u003e"}`},
 	} {
-		if digest(t, req(c[0]), Once) == digest(t, req(c[1]), Once) || SameArgs([]byte(c[0]), []byte(c[1])) {
-			t.Errorf("sollte verschieden sein: %s / %s", c[0], c[1])
+		if digest(t, req(c[0]), Once) == digest(t, req(c[1]), Once) || sameArgs(c[0], c[1]) {
+			t.Errorf("should differ: %s / %s", c[0], c[1])
 		}
 	}
 }
 
 func TestCanonicalRejects(t *testing.T) {
 	for name, a := range map[string]string{
-		"doppelt":              `{"to":"a","to":"b"}`,
-		"doppelt gleich":       `{"to":"a","to":"a"}`,
-		"doppelt escaped":      `{"to":"a","to":"b"}`,
-		"doppelt tief":         `{"x":[{"a":1,"a":2}]}`,
-		"leer":                 ``,
-		"anhang":               `{} {}`,
-		"kaputt":               `{"a":`,
-		"ungültiges UTF-8":     "{\"a\":\"\xff\"}",
-		"halbes Surrogat":      `{"a":"\ud800"}`,
-		"Surrogat ohne Anfang": `{"a":"\udc00"}`,
-		"Surrogat falsch":      `{"a":"\ud800A"}`,
-		"zu tief":              strings.Repeat("[", 20000) + strings.Repeat("]", 20000),
+		"duplicate":                 `{"to":"a","to":"b"}`,
+		"duplicate, same value":     `{"to":"a","to":"a"}`,
+		"duplicate, escaped":        `{"to":"a","\u0074o":"b"}`,
+		"duplicate, nested":         `{"x":[{"a":1,"a":2}]}`,
+		"empty":                     ``,
+		"trailing data":             `{} {}`,
+		"broken":                    `{"a":`,
+		"invalid UTF-8":             "{\"a\":\"\xff\"}",
+		"half surrogate":            `{"a":"\ud800"}`,
+		"surrogate without a start": `{"a":"\udc00"}`,
+		"wrong surrogate":           `{"a":"\ud800A"}`,
+		"too deep":                  strings.Repeat("[", 20000) + strings.Repeat("]", 20000),
 	} {
 		if _, err := Digest(req(a), Once); err == nil {
-			t.Errorf("%s: Fehler erwartet", name)
+			t.Errorf("%s: want an error", name)
 		}
-		if SameArgs([]byte(a), []byte(a)) {
-			t.Errorf("%s: gilt nie als gleich", name)
+		if sameArgs(a, a) {
+			t.Errorf("%s: never counts as equal", name)
 		}
 	}
-	// Ein maskierter Backslash vor u ist kein Surrogat.
+	// An escaped backslash before u is not a surrogate.
 	if _, err := Digest(req(`{"a":"\\ud800"}`), Once); err != nil {
 		t.Error(err)
 	}
@@ -86,11 +94,11 @@ func TestCanonicalRejects(t *testing.T) {
 
 func TestDigestCoversEveryField(t *testing.T) {
 	base := req(`{"a":1}`)
-	seen := map[[32]byte]string{digest(t, base, Once): "basis"}
+	seen := map[[32]byte]string{digest(t, base, Once): "base"}
 	add := func(name string, r airlock.Request, l Level) {
 		d := digest(t, r, l)
 		if o, ok := seen[d]; ok {
-			t.Errorf("%s hat denselben Digest wie %s", name, o)
+			t.Errorf("%s has the same digest as %s", name, o)
 		}
 		seen[d] = name
 	}
@@ -108,16 +116,16 @@ func TestDigestCoversEveryField(t *testing.T) {
 	add("tool", r, Once)
 	r = base
 	r.ExpiresAt = r.ExpiresAt.Add(time.Millisecond)
-	add("ablauf", r, Once)
+	add("expiry", r, Once)
 	add("args", req(`{"a":2}`), Once)
-	// Verschobene Feldgrenzen dürfen nicht zusammenfallen.
+	// Shifted field boundaries must not collide.
 	r = base
 	r.AgentID, r.Tool = "agent-am", "ail/send"
-	add("grenze", r, Once)
+	add("boundary", r, Once)
 	r = base
 	r.ExpiresAt = r.ExpiresAt.In(time.FixedZone("x", 3600))
 	if digest(t, r, Once) != digest(t, base, Once) {
-		t.Error("Zeitzone darf nichts ändern")
+		t.Error("the time zone must not matter")
 	}
 }
 
@@ -125,12 +133,12 @@ func TestDigestNeedsExpiryAndCleanNames(t *testing.T) {
 	r := req(`{}`)
 	r.ExpiresAt = time.Time{}
 	if _, err := Digest(r, Once); err == nil {
-		t.Error("ohne Ablauf nicht bindbar")
+		t.Error("cannot be bound without an expiry")
 	}
 	r = req(`{}`)
 	r.Tool = "a\uFFFDb"
 	if _, err := Digest(r, Once); err == nil {
-		t.Error("ersetzte Zeichen im Werkzeugnamen sind nicht eindeutig")
+		t.Error("replaced characters in the tool name are ambiguous")
 	}
 }
 
@@ -159,16 +167,16 @@ func TestShownDigest(t *testing.T) {
 		r := base
 		change(&r)
 		if d := shown(r); seen[d] {
-			t.Errorf("Änderung %d fällt nicht auf", i)
+			t.Errorf("change %d is not noticed", i)
 		} else {
 			seen[d] = true
 		}
 	}
 	if shown(base) != shown(req(` { "a" : 1 } `)) {
-		t.Error("Schreibweise darf nichts ändern")
+		t.Error("spelling must not matter")
 	}
 	if _, err := ShownDigest(req(`{"a":1,"a":2}`)); err == nil {
-		t.Error("nicht eindeutig")
+		t.Error("ambiguous")
 	}
 }
 
@@ -176,9 +184,9 @@ func TestChallenge(t *testing.T) {
 	d := digest(t, req(`{}`), Once)
 	a, b := Challenge([32]byte{1}, d), Challenge([32]byte{2}, d)
 	if len(a) != 32 || string(a) == string(b) || string(a) == string(Challenge([32]byte{1}, ResumeDigest())) {
-		t.Error("Challenge hängt nicht an Nonce und Digest")
+		t.Error("challenge does not depend on nonce and digest")
 	}
 	if string(a) != string(Challenge([32]byte{1}, d)) {
-		t.Error("Challenge muss nachrechenbar sein")
+		t.Error("challenge must be reproducible")
 	}
 }

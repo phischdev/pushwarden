@@ -9,22 +9,22 @@ import (
 	"github.com/phischdev/pushwarden/internal/airlock"
 )
 
-// tt: ein Werkzeug für treeOf. path „dienst/ebene:werkzeug“, Ebene „unsorted“ heißt nicht eingeordnet.
+// tt: a tool for treeOf. path is “service/level:tool”; the level “unsorted” means not sorted.
 type tt struct {
 	path    string
-	agents  map[string]string // Client -> base; „unsorted“ heißt deny mit diesem Grund
+	agents  map[string]string // client -> base; “unsorted” means deny with that reason
 	exact   bool
 	missing bool
 }
 
-// raw: der Rohname zu einem kurzen Pfad, „tv/control:tap“ -> „mj/tv__tap“.
+// raw: the raw name for a short path, “tv/control:tap” -> “mj/tv__tap”.
 func raw(path string) string {
 	level, leaf, _ := strings.Cut(path, ":")
 	service, _, _ := strings.Cut(level, "/")
 	return "mj/" + service + "__" + leaf
 }
 
-// treeOf baut eine Policy, wie Airlock sie mit tool_groups liefert. includes: „dienst:ebene“ -> eingeschlossene Ebenen.
+// treeOf builds a policy as Airlock returns it with tool_groups. includes: “service:level” -> included levels.
 func treeOf(t *testing.T, agents []string, groups map[string][]string, includes map[string][]string, tools ...tt) airlock.Policy {
 	t.Helper()
 	type level struct {

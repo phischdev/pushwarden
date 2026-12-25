@@ -1,9 +1,10 @@
-// Nur für Mitteilungen. Kein fetch-Handler und kein Cache: Eine Freigabeseite darf nie Altes zeigen.
+// For notifications only. No fetch handler and no cache: an approval page must never show old data.
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 
 self.addEventListener('push', (e) => e.waitUntil((async () => {
-  // Der Text steht fest. Safari verlangt zu jedem Push eine Mitteilung.
+  // The text is fixed, so that nothing about a request passes through the push service. Safari demands a notification for
+  // every push.
   await self.registration.showNotification('Warden', { body: 'New approval request', icon: '/icon-192.png', tag: 'warden', renotify: true });
   const shown = await self.registration.getNotifications();
   await self.navigator.setAppBadge?.(Math.max(1, shown.length));

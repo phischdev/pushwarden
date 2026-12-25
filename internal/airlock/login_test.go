@@ -22,7 +22,7 @@ func TestLoginOf(t *testing.T) {
 		}
 	}
 	if _, ok := LoginOf("mail/read:login", json.RawMessage(good)); ok {
-		t.Error("anderes Werkzeug")
+		t.Error("another tool")
 	}
 }
 
@@ -43,13 +43,13 @@ func TestPendingGetsPathsAndGroupsOnlyForLogins(t *testing.T) {
 		if err != nil || strings.Join(reqs[0].Groups, ",") != "all,two" || reqs[1].Groups != nil || !reqs[0].ExactOnly || strings.Join(reqs[0].Nodes, ",") != "login,login:use" || reqs[0].Path != "login:use:login" {
 			t.Fatal(reqs, err)
 		}
-		// Nicht eingeordnet: nur der Dienst; unbekannt: weder Pfad noch Knoten.
+		// Unsorted: only the service. Unknown: neither path nor nodes.
 		if strings.Join(reqs[1].Nodes, ",") != "mail" || reqs[1].Display() != "mail:unsorted:list" || reqs[2].Nodes != nil || reqs[2].Display() != "x/y" {
 			t.Fatal(reqs[1], reqs[2])
 		}
 	}
 	if asked != 1 {
-		t.Error("Policy so oft geholt:", asked)
+		t.Error("policy fetched this often:", asked)
 	}
 }
 
@@ -71,12 +71,12 @@ func TestApproveLoginForMany(t *testing.T) {
 	if path != "/hitl/rules" || body != `{"duration_ms":5,"effect":"allow","request":"r1","what":[{"kind":"call"}],"who":[{"kind":"group","group":"two"}]}` {
 		t.Error(path, body)
 	}
-	// Ein Knoten des Werkzeugbaums für eine Gruppe.
+	// A node of the tool tree for a group.
 	if _, err = c.Approve(t.Context(), "r1", &Grant{Scope: "node", Node: "tv:read", DurationMS: 5, Deny: true, Who: Node{Kind: "group", Name: "two"}}); err != nil ||
 		body != `{"duration_ms":5,"effect":"deny","request":"r1","what":[{"kind":"node","node":"tv:read"}],"who":[{"kind":"group","group":"two"}]}` {
 		t.Error(err, body)
 	}
-	// Für den Client oder eine Sitzung, wie Airlock sie in der Anfrage nennt.
+	// For the client or a session, named the way Airlock names them in the request.
 	if _, err = c.Approve(t.Context(), "r1", &Grant{Scope: "node", Node: "tv", DurationMS: 5, Who: Node{Kind: "session", Name: "a", Session: "s9"}}); err != nil ||
 		body != `{"duration_ms":5,"effect":"allow","request":"r1","what":[{"kind":"node","node":"tv"}],"who":[{"kind":"session","agent":"a","session":"s9"}]}` {
 		t.Error(err, body)
@@ -88,16 +88,16 @@ func TestApproveLoginForMany(t *testing.T) {
 	}
 	status, answer = 400, `{"error":"what.0.kind: invalid","field":"what","index":0}`
 	if _, err = c.Approve(t.Context(), "r1", &Grant{Scope: "call", DurationMS: 5, Who: Node{Kind: "everyone"}}); err != ErrScopeUnsupported {
-		t.Error("altes Airlock:", err)
+		t.Error("old Airlock:", err)
 	}
 	status, answer = 404, `{"error":"request is no longer open"}`
 	if _, err = c.Approve(t.Context(), "r1", &Grant{Scope: "call", DurationMS: 5, Who: Node{Kind: "everyone"}}); err != ErrGone {
-		t.Error("schon erledigt:", err)
+		t.Error("already done:", err)
 	}
 	body = ""
 	for _, g := range []Grant{{Scope: "tool", DurationMS: 5, Who: Node{Kind: "everyone"}}, {Scope: "call", DurationMS: 5, Who: Node{Kind: "group"}}, {Scope: "call", DurationMS: 5, Who: Node{Kind: "agent", Name: "a"}}} {
 		if _, err := c.Approve(t.Context(), "r1", &g); err == nil || body != "" {
-			t.Errorf("durchgelassen: %+v", g)
+			t.Errorf("let through: %+v", g)
 		}
 	}
 }
@@ -130,7 +130,7 @@ func TestCoveredOnlyWithReceipts(t *testing.T) {
 	if err != nil || rows[0].Login.Entry != "e" {
 		t.Fatal(rows, err)
 	}
-	// Ein altes Airlock kennt den Filter nicht und schickte alles.
+	// An old Airlock does not know the filter and would send everything.
 	if rows, err := c.AuditCovered(t.Context(), []string{"l"}); err != nil || rows != nil || asked != 0 {
 		t.Error(rows, err, asked)
 	}

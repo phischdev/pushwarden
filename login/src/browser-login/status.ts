@@ -19,6 +19,8 @@ export type Status =
   | 'site_error'
   | 'session_not_transferable'
   | 'not_approved'
+  /** The gateway did not answer, so nobody decided anything. */
+  | 'gateway_unavailable'
   | 'entry_unavailable'
   /** Name and website are not, or no longer, exactly those of one entry: call find again. */
   | 'entry_changed'

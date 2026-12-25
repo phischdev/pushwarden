@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// device ist ein Hash des Endpunkts: dasselbe Gerät bleibt auch nach neuer Anmeldung erkennbar.
+// device is a hash of the endpoint: the same device stays recognisable after a new sign-in.
 const migrationPush = `
 CREATE TABLE push_subs (
 	session_id TEXT PRIMARY KEY,
@@ -46,23 +46,23 @@ CREATE TABLE push_last (
 
 type PushSub struct{ Endpoint, P256dh, Auth string }
 
-// PushTarget ist eine gültige Sitzung; Sub ist nil, wenn sie keine Push-Anmeldung hat.
+// PushTarget is a valid session; Sub is nil if it has no push subscription.
 type PushTarget struct {
 	SessionID string
 	Sub       *PushSub
 }
 
-// PushRequest ist der Meldestand einer offenen Anfrage.
+// PushRequest is the notification state of an open request.
 type PushRequest struct {
 	ID string
-	// Base ist der Beginn der Staffelung, Nullzeit solange nie gestaffelt wurde.
+	// Base is the start of the staging, zero as long as it never started.
 	Base     time.Time
 	Everyone bool
-	Sent     []string // Geräte
-	Seen     []string // Sitzungen
+	Sent     []string // devices
+	Seen     []string // sessions
 }
 
-// PushLast ist der letzte Push eines Agenten an ein Gerät.
+// PushLast is an agent's last push to a device.
 type PushLast struct {
 	Agent, Device string
 	At            time.Time
@@ -70,7 +70,7 @@ type PushLast struct {
 
 type PushSent struct{ RequestID, Device string }
 
-// PutPushSub ersetzt die Anmeldung der Sitzung. Derselbe Endpunkt wandert von einer alten Sitzung mit.
+// PutPushSub replaces the session's subscription. The same endpoint moves over from an old session.
 func (s *Store) PutPushSub(ctx context.Context, sessionID string, sub PushSub, now time.Time) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		if _, err := execTx(ctx, tx, `DELETE FROM push_subs WHERE session_id = ? OR endpoint = ?`, sessionID, sub.Endpoint); err != nil {
@@ -113,7 +113,7 @@ func (s *Store) PushTargets(ctx context.Context, now time.Time) ([]PushTarget, e
 	return out, rows.Err()
 }
 
-// SavePush hält fest, was gleich verschickt wird, beides in einem Schritt.
+// SavePush records what is about to be sent, all in one step.
 func (s *Store) SavePush(ctx context.Context, reqs []PushRequest, sent []PushSent, last []PushLast, forgetLast time.Time) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		for _, r := range reqs {
@@ -137,7 +137,7 @@ func (s *Store) SavePush(ctx context.Context, reqs []PushRequest, sent []PushSen
 	})
 }
 
-// UnmarkPush: Der Dienst hat den Push sicher nicht angenommen, er darf wiederholt werden.
+// UnmarkPush: the push service certainly did not accept the push, so it may be repeated.
 func (s *Store) UnmarkPush(ctx context.Context, device string, requestIDs []string) error {
 	ids, err := jsonList(requestIDs)
 	if err != nil {
@@ -175,7 +175,7 @@ func (s *Store) DeletePush(ctx context.Context, requestIDs []string) error {
 	})
 }
 
-// PushState liefert den Meldestand aller noch nicht aufgeräumten Anfragen.
+// PushState returns the notification state of all requests not cleaned up yet.
 func (s *Store) PushState(ctx context.Context) (map[string]*PushRequest, error) {
 	out := map[string]*PushRequest{}
 	get := func(id string) *PushRequest {
@@ -232,7 +232,7 @@ func (s *Store) PushLast(ctx context.Context) ([]PushLast, error) {
 	return out, rows.Err()
 }
 
-// VAPIDKey liefert den gespeicherten privaten Push-Schlüssel oder speichert fresh als ersten.
+// VAPIDKey returns the stored private push key, or stores fresh as the first one.
 func (s *Store) VAPIDKey(ctx context.Context, fresh []byte) ([]byte, error) {
 	if _, err := s.exec(ctx, `INSERT INTO meta (key, value) VALUES ('vapid_key', ?) ON CONFLICT DO NOTHING`, fresh); err != nil {
 		return nil, err
@@ -242,7 +242,7 @@ func (s *Store) VAPIDKey(ctx context.Context, fresh []byte) ([]byte, error) {
 		return nil, fmt.Errorf("store: %w", err)
 	}
 	if len(key) != 32 {
-		return nil, errors.New("store: Push-Schlüssel beschädigt")
+		return nil, errors.New("store: push key is damaged")
 	}
 	return key, nil
 }

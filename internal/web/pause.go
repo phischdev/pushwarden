@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/phischdev/pushwarden/internal/airlock"
@@ -15,10 +14,9 @@ import (
 	"github.com/phischdev/pushwarden/internal/store"
 )
 
-// Pause: eine gewöhnliche Sperre auf „everything“ für einen Client. Sie nimmt nur Rechte weg, darum genügt wie beim
-// Notfall-Aus die Sitzung. Aufheben lockert und geht nur über den Passkey (unblockBegin, unblockFinish).
+// Pause: an ordinary block on “everything” for one client. It only takes rights away, so like the emergency stop
+// it needs only the session. Lifting it loosens protection and needs the passkey (unblockBegin, unblockFinish).
 
-// PauseSource: airlock.Client erfüllt es.
 type PauseSource interface {
 	RuleSource
 	policySource
@@ -26,13 +24,9 @@ type PauseSource interface {
 }
 
 func (a *App) pauseClient(w http.ResponseWriter, r *http.Request) {
-	src, ok := a.cfg.Airlock.(PauseSource)
-	if !ok {
-		writeJSON(w, http.StatusNotImplemented, apiError{"Pausing is not available here.", "internal"})
-		return
-	}
+	src := a.cfg.Airlock
 	agent := r.PathValue("agent")
-	p, err := src.Policy(r.Context())
+	p, list, err := a.policyAndRules(r.Context())
 	if err != nil {
 		a.fail(w, err)
 		return
@@ -41,19 +35,14 @@ func (a *App) pauseClient(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, apiError{"This client doesn’t exist. Reload the list.", "gone"})
 		return
 	}
-	list, err := src.Rules(r.Context())
-	if err != nil {
-		a.fail(w, err)
-		return
-	}
 	if slices.ContainsFunc(list, func(g airlock.Rule) bool { return pausing(g, p, agent) }) {
 		writeJSON(w, http.StatusConflict, apiError{"This client is already paused.", "done"})
 		return
 	}
 	mark := markPrefix + rand.Text()
-	// Ab hier zu Ende bringen, auch wenn die Seite weg ist.
+	// From here on finish the job, even if the page is gone.
 	ctx := context.WithoutCancel(r.Context())
-	if err = src.PauseClient(ctx, agent, mark); errors.Is(err, airlock.ErrUnavailable) && a.exists(ctx, src, mark) {
+	if err = src.PauseClient(ctx, agent, mark); errors.Is(err, airlock.ErrUnavailable) && a.anyRule(ctx, func(g airlock.Rule) bool { return g.Label == mark }) == yes {
 		err = nil
 	}
 	if errors.Is(err, airlock.ErrUnavailable) {
@@ -65,17 +54,33 @@ func (a *App) pauseClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := SessionFrom(r.Context())
-	slog.Info("Client pausiert", "sitzung", short(s.Name, nameLimit), "client", short(agent, nameLimit))
+	slog.Info("client paused", "session", short(s.Name, nameLimit), "client", short(agent, nameLimit))
 	a.cfg.Decider.Record(ctx, store.LogEntry{RequestID: mark, SessionID: s.ID, Agent: agent, Result: decide.ResultPaused})
 	writeJSON(w, http.StatusOK, answer{"Paused " + short(agent, nameLimit) + "."})
 }
 
-// markPrefix: daran erkennt Warden die Kennung, die es einer Regel selbst mitgegeben hat.
+// markPrefix: how Warden recognises the mark it gave to a rule itself.
 const markPrefix = "warden:"
 
-func (a *App) exists(ctx context.Context, src RuleSource, mark string) bool {
+// known is the answer to a question Airlock may leave open.
+type known int
+
+const (
+	unknown known = iota
+	yes
+	no
+)
+
+// anyRule looks up after a lost answer whether Airlock has such a rule.
+func (a *App) anyRule(ctx context.Context, match func(airlock.Rule) bool) known {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	list, err := src.Rules(ctx)
-	return err == nil && slices.ContainsFunc(list, func(g airlock.Rule) bool { return g.Label == mark && strings.HasPrefix(mark, markPrefix) })
+	list, err := a.cfg.Airlock.Rules(ctx)
+	switch {
+	case err != nil:
+		return unknown
+	case slices.ContainsFunc(list, match):
+		return yes
+	}
+	return no
 }

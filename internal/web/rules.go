@@ -2,7 +2,6 @@ package web
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -14,19 +13,18 @@ import (
 	"github.com/phischdev/pushwarden/internal/store"
 )
 
-// Reiter „Rules“: Freigaben und Sperren lesen und aufheben. Einzige Quelle ist Airlock; aus Wardens Protokoll
-// kommt nur dazu, von welchem Gerät und für welche Sitzung eine Regel angelegt wurde.
+// The Rules tab: read and lift approvals and blocks. Airlock is the only source; Warden's log only adds which
+// device created a rule, and for which session.
 
-// RuleSource: airlock.Client erfüllt es.
 type RuleSource interface {
 	Rules(ctx context.Context) ([]airlock.Rule, error)
 	RevokeGrant(ctx context.Context, id string) error
 }
 
-// Abschnitte des Reiters, jede Regel steht in genau einem.
+// Sections of the tab; every rule is in exactly one.
 const (
-	groupTime    = "time"    // hat ein Ende, auch wenn sie nur für eine Sitzung gilt
-	groupSession = "session" // ohne Ende, aber an eine Sitzung gebunden
+	groupTime    = "time"    // has an end, even if it holds for one session only
+	groupSession = "session" // no end, but bound to one session
 	groupAlways  = "always"
 )
 
@@ -34,67 +32,48 @@ type ruleView struct {
 	ID    string `json:"id"`
 	Group string `json:"group"`
 	Deny  bool   `json:"deny"`
-	// Who und What wie im Bedienfeld, von breit nach eng; On: hierauf gilt die Regel.
+	// Who and What as in the panel, from broad to narrow; On marks what the rule applies to.
 	Who  []crumbView `json:"who"`
 	What []crumbView `json:"what"`
-	// Exact: nur dieser Aufruf mit genau diesen Argumenten.
+	// Exact: only this call with exactly these arguments.
 	Exact bool `json:"exact,omitempty"`
-	// Includes: was eine Freigabe über includes zusätzlich einschließt, in Worten („write and read“).
+	// Includes: what an approval also covers through includes, in words (“write and read”).
 	Includes string `json:"includes,omitempty"`
-	// Website: Die Regel gilt genau einem Login auf dieser Seite.
+	// Website: the rule applies to exactly one login on this site.
 	Website string `json:"website,omitempty"`
-	// Text: in einem Satz, für Rückfragen und Vorlesehilfen.
+	// Text: one sentence, for confirmations and screen readers.
 	Text    string     `json:"text"`
 	Expires *time.Time `json:"expires,omitempty"`
 	Created *time.Time `json:"created,omitempty"`
-	// By: das Gerät, mit dem sie angelegt wurde, solange Wardens Protokoll das noch weiß (90 Tage).
+	// By: the device that created it, as long as Warden's log still knows (90 days).
 	By string `json:"by,omitempty"`
-	// Clash: eine Sperre nimmt dieser Freigabe die Wirkung, ganz oder teilweise.
+	// Clash: a block takes away the effect of this approval, fully or partly.
 	Clash *clashView `json:"clash,omitempty"`
 }
 
-func (a *App) ruleSource(w http.ResponseWriter) (RuleSource, bool) {
-	rs, ok := a.cfg.Airlock.(RuleSource)
-	if !ok {
-		writeJSON(w, http.StatusNotImplemented, apiError{"Rules are not available here.", "internal"})
-	}
-	return rs, ok
-}
-
 func (a *App) rules(w http.ResponseWriter, r *http.Request) {
-	rs, ok := a.ruleSource(w)
-	if !ok {
-		return
-	}
-	list, err := rs.Rules(r.Context())
+	list, err := a.cfg.Airlock.Rules(r.Context())
 	if err != nil {
 		a.fail(w, err)
 		return
 	}
-	decisions, err := a.cfg.Store.Log(r.Context(), decisionRows)
+	decisions, names, err := a.history(r.Context())
 	if err != nil {
 		a.fail(w, err)
 		return
 	}
-	names, err := a.sessionNames(r.Context())
-	if err != nil {
-		a.fail(w, err)
-		return
-	}
-	// Ohne Policy fehlen nur die Hinweise auf Überschneidungen, die Regeln selbst stehen trotzdem da.
+	// Without the policy only the hints about overlaps are missing; the rules themselves are still shown.
 	var p *airlock.Policy
-	if src, ok := a.cfg.Airlock.(policySource); ok {
-		if got, err := a.policy.get(r.Context(), src, a.now()); err == nil {
-			p = &got
-		} else {
-			slog.Warn("Policy für die Regeln nicht lesbar", "fehler", err)
-		}
+	if got, err := a.policy.get(r.Context(), a.cfg.Airlock, a.now()); err == nil {
+		p = &got
+	} else {
+		slog.Warn("policy for the rules not readable", "err", err)
 	}
 	writeJSON(w, http.StatusOK, viewRules(list, list, decisions, names, p))
 }
 
-// viewRules ordnet nach Abschnitt; darin bald Ablaufendes zuerst, sonst das Neueste. all: auch die Sperren, die nicht
-// in list stehen, aber eine Freigabe darin schneiden können.
+// viewRules sorts by section; inside a section the next to expire comes first, otherwise the newest. all also
+// holds the blocks that are not in list but may cut into an approval in it.
 func viewRules(list, all []airlock.Rule, decisions []store.LogEntry, names map[string]string, p *airlock.Policy) []ruleView {
 	from := map[string]store.LogEntry{}
 	for _, e := range decisions {
@@ -156,8 +135,8 @@ func utc(t time.Time) *time.Time {
 	return &t
 }
 
-// groupOf: „always“ ist in Airlock eine Freigabe mit fester, sehr langer Laufzeit. Erkannt wird sie an genau
-// dieser Laufzeit, die Warden beim Anlegen mitgibt, nicht daran, wie lange sie noch gilt.
+// groupOf: “always” is an approval with a fixed, very long lifetime in Airlock. It is recognised by exactly the
+// lifetime Warden sets when creating it, not by how long it still holds.
 func groupOf(g airlock.Rule) string {
 	switch {
 	case !g.ExpiresAt.IsZero() && !decide.IsAlways(g.ExpiresAt.Sub(g.CreatedAt)):
@@ -202,7 +181,7 @@ func ruleWhat(g airlock.Rule) []crumbView {
 	return out
 }
 
-// ruleLogin: der eine Login, dem eine Freigabe oder Sperre an einer Anfrage gilt.
+// ruleLogin: the one login that an approval or block made from a request applies to.
 func ruleLogin(g airlock.Rule) airlock.Login {
 	if len(g.What) != 1 {
 		return airlock.Login{}
@@ -210,7 +189,7 @@ func ruleLogin(g airlock.Rule) airlock.Login {
 	return g.What[0].Login
 }
 
-// ruleText nutzt dieselben Sätze wie das Bedienfeld beim Anlegen.
+// ruleText uses the same sentences as the panel that creates rules.
 func ruleText(g airlock.Rule, session string) string {
 	if g.Kind == airlock.KindAny {
 		return anyText(g)
@@ -230,101 +209,8 @@ func ruleText(g airlock.Rule, session string) string {
 		rule.What = ruleNode + g.Target
 	}
 	if groupOf(g) != groupTime {
-		rule.Dur = "immer"
+		rule.Dur = "always"
 		return ruleLabel(r, rule)
 	}
 	return ruleSentence(r, rule)
-}
-
-func (a *App) findRule(ctx context.Context, rs RuleSource, id string) (airlock.Rule, error) {
-	list, err := rs.Rules(ctx)
-	if err != nil {
-		return airlock.Rule{}, err
-	}
-	if i := slices.IndexFunc(list, func(g airlock.Rule) bool { return g.ID == id }); i >= 0 {
-		return list[i], nil
-	}
-	return airlock.Rule{}, airlock.ErrGone
-}
-
-var errNeedsPasskey = errors.New("web: Sperre aufheben braucht einen Passkey")
-
-// revokeRule hebt eine Freigabe auf. Das nimmt nur Rechte weg, darum genügt die Sitzung. Eine Sperre aufzuheben
-// lockert dagegen den Schutz (eine breitere Freigabe daneben gälte sofort wieder), das geht nur mit Passkey.
-func (a *App) revokeRule(w http.ResponseWriter, r *http.Request) {
-	rs, ok := a.ruleSource(w)
-	if !ok {
-		return
-	}
-	g, err := a.findRule(r.Context(), rs, r.PathValue("id"))
-	if err == nil && g.Deny {
-		err = errNeedsPasskey
-	}
-	if err == nil {
-		err = rs.RevokeGrant(r.Context(), g.ID)
-	}
-	if errors.Is(err, errNeedsPasskey) {
-		writeJSON(w, http.StatusForbidden, apiError{"Lifting a block needs your passkey.", "passkey"})
-		return
-	}
-	if err != nil {
-		a.failRule(w, err)
-		return
-	}
-	s := SessionFrom(r.Context())
-	slog.Info("Regel widerrufen", "sitzung", short(s.Name, nameLimit))
-	a.cfg.Decider.Record(r.Context(), store.LogEntry{SessionID: s.ID, Agent: ruleAgent(g), Tool: ruleTool(g), Result: decide.ResultRevoked})
-	writeJSON(w, http.StatusOK, answer{"Approval revoked. Matching calls ask again."})
-}
-
-func (a *App) unblockBegin(w http.ResponseWriter, r *http.Request) {
-	rs, ok := a.ruleSource(w)
-	if !ok {
-		return
-	}
-	g, err := a.findRule(r.Context(), rs, r.PathValue("id"))
-	if err == nil && !g.Deny {
-		err = airlock.ErrGone
-	}
-	if err != nil {
-		a.failRule(w, err)
-		return
-	}
-	ca, err := a.cfg.Decider.BeginUnblock(r.Context(), SessionFrom(r.Context()).ID, g.ID)
-	if err != nil {
-		a.fail(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, ca)
-}
-
-func (a *App) unblockFinish(w http.ResponseWriter, r *http.Request) {
-	rs, ok := a.ruleSource(w)
-	if !ok {
-		return
-	}
-	id := r.PathValue("id")
-	entry := store.LogEntry{SessionID: SessionFrom(r.Context()).ID}
-	err := a.cfg.Decider.FinishUnblock(r.Context(), id, r, &entry, func(ctx context.Context) error {
-		g, err := a.findRule(ctx, rs, id)
-		if err != nil {
-			return err
-		}
-		entry.Agent, entry.Tool = ruleAgent(g), ruleTool(g)
-		return rs.RevokeGrant(ctx, id)
-	})
-	if err != nil {
-		a.failRule(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, answer{"Block lifted."})
-}
-
-// failRule: „gibt es nicht mehr“ heißt hier, dass die Regel weg ist, nicht eine Anfrage.
-func (a *App) failRule(w http.ResponseWriter, err error) {
-	if errors.Is(err, airlock.ErrGone) {
-		writeJSON(w, http.StatusNotFound, apiError{"This rule is already gone.", "gone"})
-		return
-	}
-	a.fail(w, err)
 }

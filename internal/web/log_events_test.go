@@ -19,7 +19,7 @@ func eventLog() []store.LogEntry {
 		{At: at(650), SessionID: "s1", Agent: "agent-a", Tool: "firetv/elevated:install-apk", Result: decide.ResultApproved},
 		{At: at(500), SessionID: "gone", Agent: "agent-a", Tool: "firetv/elevated", Result: decide.ResultRevoked},
 		{At: at(400), Result: decide.ResultSwept},
-		{At: at(-50), SessionID: "s1", Result: "Notfall-Aus"}, // deutsche Fassung von früher
+		{At: at(-50), SessionID: "s1", Result: decide.ResultHalt}, // German spelling of early versions
 	}
 }
 
@@ -36,7 +36,7 @@ func TestEventsBetweenCalls(t *testing.T) {
 		c := newCut(calls, q, time.Time{}, true)
 		at := len(calls)
 		if next != (cursor{}) {
-			at = 2 // die Seite endet nach b
+			at = 2 // the page ends after b
 		}
 		p := finishPage(c, at, airlock.AuditRow{}, newest, eventsBefore(buildEvents(eventLog(), map[string]string{"s1": "iPhone"}), newest, q))
 		var out []string
@@ -56,18 +56,18 @@ func TestEventsBetweenCalls(t *testing.T) {
 		want  string
 	}{
 		{"", cursor{}, "a|" + code + "|b|" + revoked + "|" + swept + "|c|" + halt},
-		{"", cursor{1, 1}, "a|" + code + "|b"}, // ältere Ereignisse stehen auf der nächsten Seite
+		{"", cursor{1, 1}, "a|" + code + "|b"}, // older events are on the next page
 		{"kind=auto-approved", cursor{}, "b|c"},
 		{"q=passkey", cursor{}, code},
 		{"q=firetv", cursor{}, "a|" + revoked},
-		{"you=1", cursor{}, code + "|" + revoked + "|" + halt}, // was Warden selbst tat, zählt nicht als die des Nutzers
+		{"you=1", cursor{}, code + "|" + revoked + "|" + halt}, // what Warden did itself does not count as the user's
 	} {
 		if g := got(c.query, c.next); g != c.want {
-			t.Errorf("%q %v: %s, erwartet %s", c.query, c.next, g, c.want)
+			t.Errorf("%q %v: %s, want %s", c.query, c.next, g, c.want)
 		}
 	}
 	if events[0].By != "iPhone" || events[1].By != "ended session" || events[2].By != "" {
-		t.Errorf("Gerät: %q %q %q", events[0].By, events[1].By, events[2].By)
+		t.Errorf("device: %q %q %q", events[0].By, events[1].By, events[2].By)
 	}
 	if len(events[0].Who) != 0 || len(events[0].What) != 0 || len(events[1].What) != 2 || events[1].Who[0].Label != "agent-a" {
 		t.Errorf("%+v %+v", events[0], events[1])
@@ -75,13 +75,13 @@ func TestEventsBetweenCalls(t *testing.T) {
 	seen := map[string]bool{}
 	for _, e := range events {
 		if seen[e.ID] {
-			t.Error("ID doppelt: " + e.ID)
+			t.Error("duplicate ID: " + e.ID)
 		}
 		seen[e.ID] = true
 	}
 }
 
-// Der Filter „Events“ braucht Airlock nicht: Gerade wenn es hakt, soll ein Notfall-Aus zu sehen sein.
+// The filter “Events” does not need Airlock: an emergency stop should be visible exactly when something is stuck.
 func TestEventsWithoutAirlock(t *testing.T) {
 	s := newSite(t, decide.Config{Rules: true})
 	s.app.cfg.Airlock = downAirlock{s.al}
@@ -93,7 +93,7 @@ func TestEventsWithoutAirlock(t *testing.T) {
 		t.Errorf("%+v", p)
 	}
 	if w := s.b.do("GET", "/api/activity", nil); w.Code == 200 {
-		t.Error("ohne Airlock darf das ganze Log nicht leer und heil aussehen")
+		t.Error("without Airlock the whole log must not look empty and fine")
 	}
 }
 
@@ -105,4 +105,17 @@ func (downAirlock) AuditPage(context.Context, int64, int) ([]airlock.AuditRow, b
 
 func (downAirlock) AuditCalls(context.Context, []string) ([]airlock.AuditRow, error) {
 	return nil, airlock.ErrUnavailable
+}
+
+func TestLogShowsNamesNotIDs(t *testing.T) {
+	s := newSite(t, decide.Config{})
+	if err := s.st.AppendLog(t.Context(), store.LogEntry{At: start, Agent: "h\u202e", Tool: "t", SessionID: s.id, Result: decide.ResultRevoked},
+		store.LogEntry{At: start, SessionID: "gone", Result: decide.ResultPasskeyCode}, store.LogEntry{At: start, Result: decide.ResultSwept}); err != nil {
+		t.Fatal(err)
+	}
+	es := parse[activityPage](t, s.b.want(200, "GET", "/api/activity?kind=event", "")).Items
+	if len(es) != 3 || es[2].Agent != "h⟨U+202E⟩" || es[2].By != "iPhone" || es[1].By != "ended session" || es[0].By != "" {
+		t.Fatalf("%+v", es)
+	}
+	s.b.want(404, "GET", "/api/log", "")
 }

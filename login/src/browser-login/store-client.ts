@@ -1,7 +1,9 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { JWK } from 'jose';
 import { Agent, fetch as undiciFetch } from 'undici';
+import { log } from '../shared/env.ts';
 import { RECEIPT } from '../shared/receipt.ts';
 import type { Trace } from '../shared/trace.ts';
 import { findSealed, unseal } from '../shared/seal.ts';
@@ -35,6 +37,20 @@ function watched(response: Response, broken: AbortController): Response {
     cancel: (reason) => reader.cancel(reason),
   });
   return new Response(body, { status: response.status, headers: response.headers });
+}
+
+/**
+ * Why a call got no answer, or null if the gateway did answer and refused. Fixed words and codes only: the messages can
+ * quote what was sent or received.
+ */
+function outage(error: unknown): string | null {
+  if (error instanceof McpError) {
+    if (error.code === ErrorCode.ConnectionClosed) return 'connection closed';
+    return error.code === ErrorCode.RequestTimeout ? 'connection lost' : null;
+  }
+  if (error instanceof StreamableHTTPError) return `HTTP ${error.code}`;
+  const cause = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
+  return typeof cause === 'string' && /^[A-Z_]{1,40}$/.test(cause) ? cause : 'no connection';
 }
 
 export interface StoreOptions {
@@ -96,14 +112,19 @@ export class StoreClient {
       const result = await client.callTool({ name: `${this.o.provider}/${tool}`, arguments: args, _meta: meta }, undefined, { timeout: WAIT_MS, signal: AbortSignal.any([signal, broken.signal]) });
       text = (result.content as { type: string; text?: string }[]).map((c) => c.text ?? '').join('\n');
       failed = result.isError === true;
-    } catch {
-      throw new LoginStop('not_approved'); // denied, blocked, expired: for the agent it is the same
+    } catch (error) {
+      if (signal.aborted) throw new LoginStop('failed'); // the agent hung up
+      const reason = outage(error);
+      if (reason === null) throw new LoginStop('not_approved');
+      log('gateway_unavailable', { tool, reason });
+      throw new LoginStop('gateway_unavailable');
     } finally {
       await client.close().catch(() => undefined);
     }
     if (!failed) return text;
     const known = /store_needs_setup|store_error|unknown_entry|ambiguous_entry|unusable_entry/.exec(text)?.[0];
     if (known === 'store_needs_setup' || known === 'store_error') throw new LoginStop(known);
+    // Denied, blocked or expired: for the agent it is the same
     throw new LoginStop(known === undefined ? 'not_approved' : 'entry_unavailable');
   }
 }

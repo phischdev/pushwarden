@@ -1,8 +1,10 @@
-// Warden meldet offene Airlock-Anfragen per Web Push und gibt sie nach Passkey-Prüfung frei.
+// Warden announces waiting Airlock requests by web push and approves them after a passkey check.
 //
-//	warden        startet den Dienst
-//	warden code   druckt einen Einmal-Code zum Anlegen eines Passkeys
-//	warden ausgang  Ausgang zu den Push-Diensten (WARDEN_LISTEN)
+//	warden          runs the service
+//	warden code     prints a one-time code for adding a passkey
+//	warden egress   runs the way out to the push services (WARDEN_LISTEN)
+//
+// The setup commands render, env, token and tools are in setup.go.
 package main
 
 import (
@@ -33,9 +35,9 @@ const (
 	pollEvery  = 2 * time.Second
 	sweepEvery = 5 * time.Second
 	pruneEvery = 24 * time.Hour
-	// Etwas über der Grenze der einzelnen Routen, damit deren eigene Meldung zuerst kommt.
+	// Slightly above the limits of the single routes, so that their own message comes first.
 	maxBody = 128 << 10
-	// Docker wartet 10 s bis zum harten Ende.
+	// Docker waits 10 s before it kills the process.
 	shutdownTimeout = 5 * time.Second
 )
 
@@ -60,23 +62,23 @@ func run(ctx context.Context, args []string, env func(string) string, out io.Wri
 			return err
 		}
 		return serve(ctx, cfg, ln)
-	case len(args) == 1 && args[0] == "ausgang":
+	case len(args) == 1 && (args[0] == "egress" || args[0] == "ausgang"): // ausgang is the old name, still used by setups
 		return runProxy(ctx, env("WARDEN_LISTEN"))
 	case len(args) == 1 && args[0] == "code":
 		return printCode(ctx, env("WARDEN_DB"), out)
 	case len(args) >= 1 && (args[0] == "render" || args[0] == "env" || args[0] == "token" || args[0] == "tools"):
 		return setupCommand(ctx, args, env, out)
 	}
-	return errors.New("Aufruf: warden | warden code | warden ausgang | warden render | warden env | warden token <client> | warden tools <server>")
+	return errors.New("usage: warden | warden code | warden egress | warden render | warden env | warden token <client> | warden tools <server>")
 }
 
 func printCode(ctx context.Context, db string, out io.Writer) error {
 	if db == "" {
-		return errors.New("WARDEN_DB fehlt")
+		return errors.New("WARDEN_DB is missing")
 	}
-	// Nicht selbst anlegen: Die Datei gehörte sonst womöglich einem anderen Benutzer als dem Dienst.
+	// Do not create the file here: it could end up with another owner than the service.
 	if _, err := os.Stat(db); err != nil {
-		return errors.New("Datenbank nicht gefunden, erst den Dienst starten")
+		return errors.New("database not found, start the service first")
 	}
 	st, err := store.Open(db)
 	if err != nil {
@@ -102,7 +104,7 @@ func serve(ctx context.Context, cfg config, ln net.Listener) error {
 	if err != nil {
 		return err
 	}
-	// Eigener Transport ohne Proxy aus der Umgebung, sonst ginge das Geheimnis dorthin.
+	// A transport of its own, without a proxy from the environment: the secret would go there.
 	al := airlock.New(cfg.airlockURL, cfg.airlockSecret, &http.Client{Transport: &http.Transport{IdleConnTimeout: 90 * time.Second}})
 	dec, err := decide.New(st, al, wa, cfg.decide)
 	if err != nil {
@@ -116,7 +118,7 @@ func serve(ctx context.Context, cfg config, ln net.Listener) error {
 	if err != nil {
 		return err
 	}
-	// Vor der ersten Anfrage: Danach gäbe es laufende Freigaben, die es fälschlich auf unklar setzte.
+	// Before the first request: later there are running approvals, which Recover would wrongly mark as unclear.
 	if err := dec.Recover(ctx); err != nil {
 		return err
 	}
@@ -129,7 +131,7 @@ func serve(ctx context.Context, cfg config, ln net.Listener) error {
 	app := web.NewApp(web.AppConfig{Auth: auth, Store: st, Airlock: al, Decider: dec, Pusher: pusher,
 		Events: events, HookToken: cfg.hookToken, Kick: kick})
 	srv := newServer(app.Handler())
-	// Shutdown wartet auf offene Verbindungen, die der Seite endeten sonst nie.
+	// Shutdown waits for open connections, and those of the page never end on their own.
 	srv.RegisterOnShutdown(events.Close)
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -146,9 +148,9 @@ func serve(ctx context.Context, cfg config, ln net.Listener) error {
 			pusher.NotifyNew(ctx, ids)
 		}, func(up bool) {
 			if up {
-				slog.Info("Airlock erreichbar")
+				slog.Info("Airlock reachable")
 			} else {
-				slog.Warn("Airlock nicht erreichbar")
+				slog.Warn("Airlock not reachable")
 			}
 		})
 	})
@@ -157,13 +159,13 @@ func serve(ctx context.Context, cfg config, ln net.Listener) error {
 
 	failed := make(chan error, 1)
 	go func() { failed <- srv.Serve(newLimitListener(ln, maxConns)) }()
-	slog.Info("Warden läuft", "adresse", ln.Addr().String())
+	slog.Info("Warden running", "address", ln.Addr().String())
 	select {
 	case err := <-failed:
 		return err
 	case <-ctx.Done():
 	}
-	slog.Info("Warden beendet sich")
+	slog.Info("Warden shutting down")
 	cancel()
 	sctx, done := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer done()
@@ -173,19 +175,19 @@ func serve(ctx context.Context, cfg config, ln net.Listener) error {
 	return nil
 }
 
-// maintain widerruft bei Notfall-Aus verspätet entstandene Grants und räumt täglich auf.
+// maintain revokes grants that appear late during an emergency stop, and cleans up once a day.
 func maintain(ctx context.Context, st *store.Store, dec *decide.Decider) {
 	sweep, prune := time.NewTicker(sweepEvery), time.NewTicker(pruneEvery)
 	defer sweep.Stop()
 	defer prune.Stop()
 	doSweep := func() {
 		if err := dec.SweepHalted(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("Notfall-Aus: Widerruf unvollständig, neuer Versuch folgt", "fehler", err)
+			slog.Warn("emergency stop: not all grants revoked, will try again", "error", err)
 		}
 	}
 	doPrune := func() {
 		if err := st.Prune(ctx, time.Now()); err != nil && ctx.Err() == nil {
-			slog.Error("Aufräumen fehlgeschlagen", "fehler", err)
+			slog.Error("cleanup failed", "error", err)
 		}
 	}
 	doPrune()
@@ -207,7 +209,7 @@ func newServer(h http.Handler) *http.Server {
 		Handler:           http.MaxBytesHandler(h, maxBody),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		// Das Notfall-Aus darf bis 30 s dauern.
+		// The emergency stop may take up to 30 s.
 		WriteTimeout:   60 * time.Second,
 		IdleTimeout:    90 * time.Second,
 		MaxHeaderBytes: 16 << 10,

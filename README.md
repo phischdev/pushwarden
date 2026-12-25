@@ -46,7 +46,7 @@ Warden stores nothing that belongs to Airlock: rules, grants and the audit log l
 
 **Logins (experimental):** an agent asks to sign in to a website, you approve that one login, and `browser-login` signs in with its own browser. The password comes from Bitwarden or an encrypted file and never reaches the agent; the agent gets only the session. Off by default; tested with invented data and one real login so far: [login/README.md](login/README.md).
 
-Any number of MCP servers over HTTP can be connected, including an aggregator such as [MCPJungle](https://github.com/mcpjungle/MCPJungle). Servers that only offer OAuth are [not tested yet](docs/configuration.md#mcp-servers). More detail: [architecture](docs/architecture.md).
+Any number of MCP servers over HTTP can be connected, including an aggregator such as [MCPJungle](https://github.com/mcpjungle/MCPJungle). Servers that only offer OAuth are [not tested yet](docs/configuration.md#providers). More detail: [architecture](docs/architecture.md).
 
 ## Rules: what runs by itself
 
@@ -119,7 +119,7 @@ There has been no external security audit. Read [SECURITY.md](SECURITY.md) befor
 
 ## Changes to Airlock
 
-We run Airlock 0.4.1 with eighteen patches, all kept as plain files in [`realm/airlock`](realm/airlock). [docs/patches.md](docs/patches.md) lists each one, why it exists and what we reported upstream.
+We run Airlock 0.4.1 with nineteen patches, all kept as plain files in [`realm/airlock`](realm/airlock). [docs/patches.md](docs/patches.md) lists each one, why it exists and what we reported upstream.
 
 ## Documentation
 

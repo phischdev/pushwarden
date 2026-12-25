@@ -6,7 +6,8 @@ import (
 	"time"
 )
 
-// Eine Datenbank ohne die Spalte agent_session bekommt sie beim Öffnen; die Version bleibt, damit ein Rollback startet.
+// A database without the column agent_session gets it when opened; the version stays, so a rollback still
+// starts.
 func TestAgentSessionColumnKeepsVersion(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "w.db")
 	s, err := Open(p)

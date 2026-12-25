@@ -43,6 +43,10 @@ It is less convenient so far: you bring your own secret management (for example 
 
 The app listens on `10.87.0.10:8798` and the gateway on `10.87.0.10:4111`, reachable from the host only. Point your reverse proxy there.
 
+Docker builds the gateway on the server, the first time and whenever its files change: the image tag is a hash of them. Old images stay until you remove them (`docker image prune -a` removes every unused image, not only these).
+
+`services.warden.login` needs the NixOS firewall (`networking.firewall.enable`, on by default) with iptables: a rule there keeps the login networks away from the server itself. With the firewall off, the system does not build.
+
 For a passkey code, run the program in the app container with the argument `code`:
 
 ```bash

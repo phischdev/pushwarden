@@ -2,6 +2,8 @@ name: CI
 on:
   push: { branches: [main] }
   pull_request:
+  # release.yml runs all of this before it builds anything
+  workflow_call:
 permissions: { contents: read }
 concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
 
@@ -19,6 +21,36 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
       - run: node --test internal/web/testdata/*.test.mjs
+  login:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults: { run: { working-directory: login } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm test
+  wrapper:
+    # macOS: its /bin/bash is version 3.2, older than anything on Linux
+    strategy: { matrix: { os: [ubuntu-latest, macos-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: /bin/bash compose/e2e/wrapper.test.sh
+  shell:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      # shellcheck is part of the runner image
+      - run: shellcheck -s bash -S warning compose/warden compose/login/warden-login $(git ls-files 'compose/*.sh' 'nix/*.sh' 'realm/*.sh')
+      - run: shellcheck -s bash -S error $(git ls-files 'login/*.sh')
   nix:
     runs-on: ubuntu-latest
     timeout-minutes: 40

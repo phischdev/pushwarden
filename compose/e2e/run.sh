@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Plays through the quickstart in a throwaway project and removes it again. Writes screenshots to e2e/out.
+# Run it in a fresh copy: it refuses to start next to a configuration or secrets it did not make (own-files.sh).
 #
 # Needs docker, a chromium image (E2E_BROWSER_IMAGE, E2E_BROWSER_BIN) and a folder with puppeteer-core in node_modules (E2E_DEPS).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${E2E_DEPS:?folder that contains node_modules/puppeteer-core}" "${E2E_BROWSER_IMAGE:?}" "${E2E_BROWSER_BIN:?}"
 export COMPOSE_PROJECT_NAME=warden-e2e-release COMPOSE_FILE=compose.yaml:e2e/compose.test.yaml
-[ ! -e warden.yaml ] && [ ! -e airlock.yaml ] || { echo "warden.yaml or airlock.yaml exists: run this in a fresh copy" >&2; exit 1; }
+. e2e/own-files.sh
+refuse_existing
 cleanup() {
   [ $? = 0 ] || docker compose logs --no-color --tail 15 gateway app 2>&1 || true
   docker rm -f wrel-browser > /dev/null 2>&1 || true
   docker compose --profile caddy --profile setup down -v --remove-orphans > /dev/null 2>&1 || true
-  rm -f warden.yaml airlock.yaml .airlock.keep .env secrets.env
+  remove_own_files
 }
 trap cleanup EXIT
 cp e2e/warden.test.yaml warden.yaml; cp e2e/airlock.test.yaml airlock.yaml

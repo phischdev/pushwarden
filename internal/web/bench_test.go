@@ -7,7 +7,7 @@ import (
 	"github.com/phischdev/pushwarden/internal/decide"
 )
 
-// Misst eine Flut gleicher und fast gleicher Aufrufe, der teuerste Fall fürs Zählen mit freigegebener.
+// Measures a flood of equal and nearly equal calls, the most expensive case for counting what is also approved.
 func TestState500IsFast(t *testing.T) {
 	s := newSite(t, decide.Config{CallGrants: true}, flood("boese", 0, 500)...)
 	s.state()
@@ -18,8 +18,8 @@ func TestState500IsFast(t *testing.T) {
 	}
 	d := time.Since(begin) / rounds
 	t.Logf("500 Anfragen: %v je Abruf", d)
-	// Großzügig, weil der Test auch mit -race und auf vollen Rechnern läuft.
+	// Generous, because the test also runs with -race and on busy machines.
 	if d > time.Second {
-		t.Fatalf("zu langsam: %v", d)
+		t.Fatalf("too slow: %v", d)
 	}
 }

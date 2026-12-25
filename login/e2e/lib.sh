@@ -1,5 +1,5 @@
 cd "$(dirname "$0")"; DC="docker compose -p wl --project-directory $PWD --env-file data/compose.env -f data/login.yaml -f data/store.yaml -f compose.yaml $([ ! -f data/bitwarden ] || echo -f compose.bitwarden.yaml)"; FAILED=0
-X=http://tor-agenten:4111/agents; H=$(cat data/agent-a.token); O=$(cat data/other.token)
+X=http://agents-gate:4111/agents; H=$(cat data/agent-a.token); O=$(cat data/other.token)
 bot() { $DC exec -T bot node "$@" </dev/null; }
 call() { bot /bot/mcp.mjs "$X/$1/mcp" "$2" "$3" "$4" "${5:-60000}" "${6:-}"; }
 # As an agent does it: find for the two arguments, then login. AGENT TOKEN QUERY [TIMEOUT]
@@ -17,6 +17,6 @@ approver() { </dev/null $DC exec -T airlock node -e 'const fs=require("fs");fs.r
 pending() { for _ in $(seq 20); do o=$(mg GET /hitl/pending | jq -c '.[0] // empty'); [ -n "$o" ] && { echo "$o"; return; }; sleep .25; done; }
 check() { if [[ "$2" == *"$3"* ]]; then printf 'PASS  %-44s %s\n' "$1" "$(head -c 90 <<<"$2" | tr '\n' ' ')"; else printf 'FAIL  %-44s want %s, got %s\n' "$1" "$3" "$(head -c 160 <<<"$2" | tr '\n' ' ')"; FAILED=$((FAILED+1)); fi; }
 same() { if [ "$2" = "$3" ]; then printf 'PASS  %-44s %s\n' "$1" "$2"; else printf 'FAIL  %-44s want %s, got %s\n' "$1" "$3" "$2"; FAILED=$((FAILED+1)); fi; }
-agent_page() { bot -e "import('/bot/cdp.mjs').then(async m=>{const c=await m.verbinde('http://10.231.2.10:9223');const s=await c.an((await c.seiten())[0].targetId);const j=e=>c.ruf('Runtime.evaluate',{expression:e,returnByValue:true},s).then(r=>r.result?.value);if('$2'==='clear')await c.ruf('Storage.clearCookies');await c.ruf('Page.enable',{},s);await c.ruf('Page.navigate',{url:'$1'},s);await new Promise(r=>setTimeout(r,700));console.log(await j('location.href+\" \"+document.title'),'tabs='+(await c.seiten()).length);process.exit(0)})"; }
+agent_page() { bot -e "import('/bot/cdp.mjs').then(async m=>{const c=await m.connect('http://10.231.2.10:9223');const s=await c.attach((await c.pages())[0].targetId);const j=e=>c.send('Runtime.evaluate',{expression:e,returnByValue:true},s).then(r=>r.result?.value);if('$2'==='clear')await c.send('Storage.clearCookies');await c.send('Page.enable',{},s);await c.send('Page.navigate',{url:'$1'},s);await new Promise(r=>setTimeout(r,700));console.log(await j('location.href+\" \"+document.title'),'tabs='+(await c.pages()).length);process.exit(0)})"; }
 # Failure counters live in memory; a second run within 15 minutes would find the entries paused
 fresh() { [ -n "$($DC ps -q browser-login)" ] || { echo 'nothing is running, see up.sh'; exit 1; }; $DC restart browser-login >/dev/null 2>&1; for _ in $(seq 60); do [[ "$(login other "$O" simple)" == *no_browser* ]] && break; sleep 1; done; }

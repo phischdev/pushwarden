@@ -41,7 +41,7 @@ func rejects(t *testing.T, d *value, text string) {
 	_, err := parse(d)
 	var e *Error
 	if !errors.As(err, &e) || !strings.Contains(err.Error(), text) {
-		t.Errorf("erwartet %q, war %v", text, err)
+		t.Errorf("want %q, got %v", text, err)
 	}
 }
 
@@ -51,7 +51,18 @@ func TestBadInputIsNamed(t *testing.T) {
 	rejects(t, with(t, "https", `"yes"`), "https")
 }
 
-// Ebenen und Clients stehen jetzt in Airlocks Datei. Eine alte warden.yaml sagt, wohin.
+func TestDomainMustBeAName(t *testing.T) {
+	for _, bad := range []string{"127.0.0.1", "192.168.178.20", "10.1", "1.2.3.0x4"} {
+		rejects(t, with(t, "domain", `"`+bad+`"`), "domain: passkeys do not work with an IP address")
+	}
+	for _, good := range []string{"1.example.com", "10.0.0.1.example", "warden.0xyz"} {
+		if _, err := parse(with(t, "domain", `"`+good+`"`)); err != nil {
+			t.Errorf("%s: %v", good, err)
+		}
+	}
+}
+
+// Levels and clients are now in Airlock's file. An old warden.yaml gets told where.
 func TestOldSectionsPointToAirlock(t *testing.T) {
 	rejects(t, with(t, "servers", `{"a":{"tools":{"read":["x"]}}}`), "servers: the levels of a server are tool_groups in airlock.yaml now")
 	rejects(t, with(t, "clients", `{"bot":{}}`), "clients: clients are agents in airlock.yaml now")
@@ -93,13 +104,13 @@ func TestRun(t *testing.T) {
 	if !res.Changed || !slices.Equal(res.Missing, []string{"bot", "new"}) || !slices.Equal(res.Config.Clients, []string{"bot", "new"}) {
 		t.Errorf("%+v", res)
 	}
-	// Ohne Änderung kein neues Schreiben, und das Geheimnis bleibt.
+	// Without a change nothing is written again, and the secret stays.
 	before, _ := os.ReadFile(o.Output)
 	if res, err = Run(o); err != nil || res.Changed {
 		t.Errorf("%+v %v", res, err)
 	}
 	if after, _ := os.ReadFile(o.Output); string(after) != string(before) {
-		t.Error("Inhalt geändert")
+		t.Error("content changed")
 	}
 	if st, _ := os.Stat(o.Output); st.Mode().Perm() != 0o600 {
 		t.Error(st.Mode())
@@ -107,26 +118,26 @@ func TestRun(t *testing.T) {
 	if st, _ := os.Stat(o.Secret); st.Mode().Perm() != 0o400 {
 		t.Error(st.Mode())
 	}
-	// Der Session-Schlüssel entsteht daneben, eigenständig, und überlebt ein neues Management-Geheimnis.
+	// The session key is created next to it, is a different one, and survives a new management secret.
 	key, err := os.ReadFile(filepath.Join(dir, "session-id-key"))
 	secret, _ := os.ReadFile(o.Secret)
 	if err != nil || len(key) != 64 || string(key) == string(secret) || !strings.Contains(string(before), string(key)) {
-		t.Error("Session-Schlüssel", err, len(key))
+		t.Error("session key", err, len(key))
 	}
 	os.Remove(o.Secret)
 	if _, err = Run(o); err != nil {
 		t.Error(err)
 	}
 	if again, _ := os.ReadFile(filepath.Join(dir, "session-id-key")); string(again) != string(key) {
-		t.Error("Session-Schlüssel hat sich geändert")
+		t.Error("session key changed")
 	}
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), ".") {
-			t.Error("Rest einer Zwischendatei:", e.Name())
+			t.Error("leftover temporary file:", e.Name())
 		}
 	}
-	// Ohne Agenten gibt es niemanden, für den Warden fragen könnte.
+	// Without an agent there is nobody Warden could ask for.
 	write("airlock.yaml", `{"providers":{"mail":{}}}`)
 	if _, err := Run(o); err == nil || !strings.Contains(err.Error(), "airlock.yaml: agents: at least one agent") {
 		t.Error(err)
@@ -134,6 +145,23 @@ func TestRun(t *testing.T) {
 	write("airlock.yaml", `{"agents":{"Bot":{}}}`)
 	if _, err := Run(o); err == nil || !strings.Contains(err.Error(), "agents.Bot") {
 		t.Error(err)
+	}
+}
+
+// An empty secret would protect nothing, and an empty session key would give every session the same key.
+func TestEmptySecretIsRefused(t *testing.T) {
+	for _, name := range []string{"management", "session-id-key"} {
+		_, o := files(t, base)
+		empty := filepath.Join(filepath.Dir(o.Secret), name)
+		os.WriteFile(empty, []byte(" \n"), 0o600)
+		_, err := Run(o)
+		var e *Error
+		if !errors.As(err, &e) || !strings.Contains(err.Error(), empty+" is empty") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := os.Stat(o.Output); err == nil {
+			t.Errorf("%s: configuration written anyway", name)
+		}
 	}
 }
 

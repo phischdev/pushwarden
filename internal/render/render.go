@@ -1,6 +1,5 @@
-// Package render legt Wardens Teil zu Airlocks Konfiguration: die airlock.yaml des Nutzers (mit Diensten, Ebenen und
-// Agenten in Airlocks eigenem Format) plus die Einstellungen aus warden.yaml. Reine Funktionen ohne
-// Dateizugriff; die Dateien liest und schreibt files.go.
+// Package render builds Airlock's configuration: the user's airlock.yaml (services, levels and agents in Airlock's own
+// format) plus the settings from warden.yaml. This file has no file access; files.go reads and writes.
 package render
 
 import (
@@ -18,14 +17,16 @@ var (
 	hostRE   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 	secretRE = regexp.MustCompile(`(?i)authorization|token|key|secret|cookie`)
 	durRE    = regexp.MustCompile(`^(\d+)(s|m|h)$`)
+	// Browsers read every host whose last part is a number as an IPv4 address, also short or hexadecimal ones.
+	addressRE = regexp.MustCompile(`\.(\d+|0x[0-9a-f]*)$`)
 )
 
-// tenYears: „always“ ist eine Freigabe mit sehr langer Laufzeit.
+// tenYears: an approval for "always" is one that lasts very long.
 const tenYears = 10 * 365 * 24 * 3600 * 1000
 
 var closedBuiltins = []string{"airlock/request_approval", "airlock/await_approval", "airlock/ask_user"}
 
-// Error: Die Eingabe ist falsch. Die Meldung nennt die Stelle und wiederholt keine Geheimnisse.
+// Error means the input is wrong. The message names the place and never repeats a secret.
 type Error struct{ msg string }
 
 func (e *Error) Error() string { return e.msg }
@@ -44,25 +45,6 @@ func only(where string, v *value, keys ...string) error {
 	return nil
 }
 
-// names: Fehlt der Schlüssel, ist die Liste leer. Ein leerer Wert ist dagegen keine Liste.
-func names(where string, v *value) ([]string, error) {
-	if v == nil {
-		return nil, nil
-	}
-	if v.kind != sequence {
-		return nil, fail(where, "expected a list of names")
-	}
-	out := make([]string, 0, len(v.list))
-	for _, item := range v.list {
-		s, ok := item.str()
-		if !ok {
-			return nil, fail(where, "expected a list of names")
-		}
-		out = append(out, s)
-	}
-	return out, nil
-}
-
 func duration(where string, v *value) (int64, error) {
 	s, _ := v.str()
 	m := durRE.FindStringSubmatch(s)
@@ -79,16 +61,16 @@ func duration(where string, v *value) (int64, error) {
 	return ms, nil
 }
 
-// Config: was aus warden.yaml gelesen ist. Clients sind die Agenten aus airlock.yaml (agents), sobald sie gelesen ist.
+// Config holds the values from warden.yaml. Clients are the agents from airlock.yaml, once that file is read.
 type Config struct {
 	Domain, HTTPS string
 	TimeoutMS     int64
 	Clients       []string
-	// Notes: Hinweise ohne Fehler, etwa ein Geheimnis im Klartext.
+	// Notes are hints that are not errors, such as a secret in plain text.
 	Notes []string
 }
 
-// Origin: Adresse der App, an die Passkeys gebunden sind.
+// Origin is the address of the app. Passkeys are bound to it.
 func (c *Config) Origin() string {
 	if c.Domain == "localhost" {
 		return "http://localhost:8798"
@@ -96,7 +78,7 @@ func (c *Config) Origin() string {
 	return "https://" + c.Domain
 }
 
-// moved: Was früher in warden.yaml stand, steht jetzt in Airlocks eigener Datei. Warden übersetzt nichts mehr.
+// moved: keys that used to be in warden.yaml and now belong in Airlock's own file.
 var moved = map[string]string{
 	"servers": "the levels of a server are tool_groups in airlock.yaml now",
 	"clients": "clients are agents in airlock.yaml now, with the services they get",
@@ -111,10 +93,9 @@ func parse(doc *value) (*Config, error) {
 	if err := only("warden.yaml", doc, "domain", "https", "approval_timeout"); err != nil {
 		return nil, err
 	}
-	domain, ok := doc.get("domain").str()
-	// localhost ist erlaubt: Browser halten es für sicher, Passkeys gehen dort auch ohne Zertifikat.
-	if !ok || domain != "localhost" && (len(domain) > 253 || !hostRE.MatchString(domain)) {
-		return nil, fail("domain", "expected a lowercase host name such as warden.example.com")
+	domain, err := parseDomain(doc.get("domain"))
+	if err != nil {
+		return nil, err
 	}
 	c := &Config{Domain: domain, HTTPS: "none", TimeoutMS: 30 * 6e4}
 	if v := doc.get("https"); v != nil && v.kind != null {
@@ -123,12 +104,10 @@ func parse(doc *value) (*Config, error) {
 	if c.HTTPS != "caddy" && c.HTTPS != "none" {
 		return nil, fail("https", "caddy or none")
 	}
-	// localhost braucht kein Zertifikat: Browser halten es für sicher, Passkeys gehen über http am veröffentlichten Port.
 	if domain == "localhost" && c.HTTPS == "caddy" {
 		return nil, fail("https", "use none with domain localhost")
 	}
 	if v := doc.get("approval_timeout"); v != nil && v.kind != null {
-		var err error
 		if c.TimeoutMS, err = duration("approval_timeout", v); err != nil {
 			return nil, err
 		}
@@ -136,8 +115,23 @@ func parse(doc *value) (*Config, error) {
 	return c, nil
 }
 
-// placeholderHash: Für einen Client ohne Token ein Hash, zu dem niemand den Token kennt. Er existiert, kann sich aber
-// noch nicht anmelden.
+func parseDomain(v *value) (string, error) {
+	domain, ok := v.str()
+	// Browsers treat localhost as secure: passkeys work there over plain http, without a certificate.
+	if domain == "localhost" {
+		return domain, nil
+	}
+	if addressRE.MatchString(domain) {
+		return "", fail("domain", "passkeys do not work with an IP address, use a host name such as warden.example.com")
+	}
+	if !ok || len(domain) > 253 || !hostRE.MatchString(domain) {
+		return "", fail("domain", "expected a lowercase host name such as warden.example.com")
+	}
+	return domain, nil
+}
+
+// placeholderHash stands in for a client without a token. Nobody knows a token for it, so the client exists but cannot
+// sign in yet.
 func placeholderHash(client, secret string) string {
 	sum := sha256.Sum256([]byte("no token yet: " + client + " " + secret))
 	return hex.EncodeToString(sum[:])

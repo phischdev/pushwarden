@@ -81,7 +81,7 @@ func start(t *testing.T, src Source, every time.Duration, kick <-chan struct{}, 
 		select {
 		case <-done:
 		case <-time.After(2 * time.Second):
-			t.Error("Run endet nicht")
+			t.Error("Run does not end")
 		}
 	})
 }
@@ -95,7 +95,7 @@ func eventually(t *testing.T, what string, cond func() bool) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("Zeitüberschreitung: %s", what)
+	t.Fatalf("timeout: %s", what)
 }
 
 func TestWatchReportsEachRequestOnce(t *testing.T) {
@@ -103,13 +103,13 @@ func TestWatchReportsEachRequestOnce(t *testing.T) {
 	src.set([]airlock.Request{req("a")}, nil)
 	rec := &recorder{}
 	start(t, src, 5*time.Millisecond, nil, rec)
-	eventually(t, "a gemeldet", func() bool { return len(rec.ids()) == 1 })
+	eventually(t, "a reported", func() bool { return len(rec.ids()) == 1 })
 	c := src.callCount()
-	eventually(t, "weitere Abfragen", func() bool { return src.callCount() >= c+5 })
+	eventually(t, "more polls", func() bool { return src.callCount() >= c+5 })
 	src.set([]airlock.Request{req("a"), req("b")}, nil)
-	eventually(t, "b gemeldet", func() bool { return len(rec.ids()) == 2 })
+	eventually(t, "b reported", func() bool { return len(rec.ids()) == 2 })
 	c = src.callCount()
-	eventually(t, "weitere Abfragen", func() bool { return src.callCount() >= c+5 })
+	eventually(t, "more polls", func() bool { return src.callCount() >= c+5 })
 	if ids := rec.ids(); len(ids) != 2 || ids[0] != "a" || ids[1] != "b" {
 		t.Fatalf("%v", ids)
 	}
@@ -120,22 +120,22 @@ func TestWatchRecoversAfterOutage(t *testing.T) {
 	src.set([]airlock.Request{req("a")}, nil)
 	rec := &recorder{}
 	start(t, src, 5*time.Millisecond, nil, rec)
-	eventually(t, "a gemeldet", func() bool { return len(rec.ids()) == 1 })
+	eventually(t, "a reported", func() bool { return len(rec.ids()) == 1 })
 
 	src.set(nil, airlock.ErrUnavailable)
 	eventually(t, "down", func() bool { s := rec.st(); return len(s) > 0 && !s[len(s)-1] })
 
-	// Airlock behält seine IDs: a ist bekannt, b entstand während des Ausfalls.
+	// Airlock keeps its IDs: a is known, b was created during the outage.
 	src.set([]airlock.Request{req("a"), req("b")}, nil)
 	eventually(t, "up", func() bool { s := rec.st(); return s[len(s)-1] })
-	eventually(t, "b gemeldet", func() bool { return len(rec.ids()) == 2 })
+	eventually(t, "b reported", func() bool { return len(rec.ids()) == 2 })
 	c := src.callCount()
-	eventually(t, "weitere Abfragen", func() bool { return src.callCount() >= c+5 })
+	eventually(t, "more polls", func() bool { return src.callCount() >= c+5 })
 
 	if ids := rec.ids(); len(ids) != 2 || ids[0] != "a" || ids[1] != "b" {
 		t.Fatalf("ids %v", ids)
 	}
-	// Zustand wird nur bei Wechsel gemeldet: true, false, true.
+	// The state is only reported when it changes: true, false, true.
 	if s := rec.st(); len(s) != 3 || !s[0] || s[1] || !s[2] {
 		t.Fatalf("states %v", s)
 	}
@@ -143,17 +143,17 @@ func TestWatchRecoversAfterOutage(t *testing.T) {
 
 func TestWatchFirstPollFailureReportsDown(t *testing.T) {
 	src := &fakeSource{}
-	src.set(nil, errors.New("weg"))
+	src.set(nil, errors.New("gone"))
 	rec := &recorder{}
 	start(t, src, 5*time.Millisecond, nil, rec)
 	eventually(t, "down", func() bool { return len(rec.st()) == 1 })
 	c := src.callCount()
-	eventually(t, "weitere Abfragen", func() bool { return src.callCount() >= c+5 })
+	eventually(t, "more polls", func() bool { return src.callCount() >= c+5 })
 	if s := rec.st(); len(s) != 1 || s[0] {
 		t.Fatalf("states %v", s)
 	}
 	if len(rec.ids()) != 0 {
-		t.Fatal("nichts zu melden")
+		t.Fatal("nothing to report")
 	}
 }
 
@@ -162,10 +162,10 @@ func TestKickPollsImmediately(t *testing.T) {
 	rec := &recorder{}
 	kick := make(chan struct{}, 1)
 	start(t, src, time.Hour, kick, rec)
-	eventually(t, "erste Abfrage", func() bool { return src.callCount() == 1 })
+	eventually(t, "first poll", func() bool { return src.callCount() == 1 })
 	src.set([]airlock.Request{req("a")}, nil)
 	kick <- struct{}{}
-	eventually(t, "a nach kick gemeldet", func() bool { return len(rec.ids()) == 1 })
+	eventually(t, "a reported after kick", func() bool { return len(rec.ids()) == 1 })
 }
 
 func TestWatchForgetsVanishedRequests(t *testing.T) {
@@ -184,7 +184,7 @@ func TestWatchForgetsVanishedRequests(t *testing.T) {
 	src.set([]airlock.Request{req("b")}, nil)
 	w.poll(ctx)
 	if seenLen() != 1 {
-		t.Fatalf("verschwundene ID bleibt im Speicher: %d", seenLen())
+		t.Fatalf("vanished ID stays in memory: %d", seenLen())
 	}
 	src.set(nil, nil)
 	w.poll(ctx)
@@ -198,21 +198,21 @@ func TestWatchStopsOnContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { Run(ctx, src, time.Hour, nil, nil, nil); close(done) }()
-	eventually(t, "erste Abfrage", func() bool { return src.callCount() == 1 })
+	eventually(t, "first poll", func() bool { return src.callCount() == 1 })
 	cancel()
 	select {
 	case <-done:
 	case <-time.After(time.Second):
-		t.Fatal("Run endet nicht")
+		t.Fatal("Run does not end")
 	}
 }
 
-// Eigener Abbruch während einer Abfrage ist kein Ausfall und wird nicht gemeldet.
+// Our own cancel during a poll is not an outage and is not reported.
 type cancelSource struct{ cancel context.CancelFunc }
 
 func (c cancelSource) Pending(ctx context.Context) ([]airlock.Request, error) {
 	c.cancel()
-	return nil, fmt.Errorf("%w: abgebrochen: %w", airlock.ErrUnavailable, ctx.Err())
+	return nil, fmt.Errorf("%w: cancelled: %w", airlock.ErrUnavailable, ctx.Err())
 }
 
 func TestWatchOwnCancelEndsCleanly(t *testing.T) {
@@ -223,7 +223,7 @@ func TestWatchOwnCancelEndsCleanly(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(time.Second):
-		t.Fatal("Run endet nicht")
+		t.Fatal("Run does not end")
 	}
 	if len(rec.st()) != 0 || len(rec.ids()) != 0 {
 		t.Fatalf("states %v ids %v", rec.st(), rec.ids())

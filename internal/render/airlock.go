@@ -9,11 +9,11 @@ import (
 	"strings"
 )
 
-// Die airlock.yaml des Nutzers ist Airlocks eigenes Format. Warden reicht sie durch, auch was es nicht kennt: Provider,
-// Dienste und Ebenen (tool_groups), Agenten mit ihren Diensten. Ob das Ergebnis gültig ist, prüft Airlock.
+// The user's airlock.yaml is in Airlock's own format. Warden passes it on, including what it does not know: providers,
+// services and levels (tool_groups), agents with their services. Airlock checks whether the result is valid.
 //
-// Warden gehören einige Werte, an denen die Sicherheit hängt, und an jedem Agenten der Token. Steht dort in der Datei
-// etwas anderes, ist das ein Fehler. Still überschrieben wird nichts.
+// Warden owns some values that safety depends on, and the token of each agent. If the file says something else there,
+// that is an error. Nothing is overwritten silently.
 
 const airlockFile = "airlock.yaml"
 
@@ -28,7 +28,7 @@ func readAirlock(name string) (*value, error) {
 	return v, nil
 }
 
-// plain: der Wert, wie ihn encoding/json schreibt.
+// plain returns the value in the form encoding/json writes.
 func (v *value) plain() any {
 	if v == nil {
 		return nil
@@ -59,12 +59,13 @@ func (v *value) plain() any {
 	return nil
 }
 
-// section: ein Teil der Datei zum Ergänzen. Fehlt er oder ist er leer, entsteht er.
+// section is a part of the file that Warden adds to. at is its path, for error messages.
 type section struct {
 	at string
 	m  map[string]any
 }
 
+// sub returns the section below key and creates it if it is missing or empty.
 func (s section) sub(key string) (section, error) {
 	at := strings.TrimPrefix(s.at+"."+key, ".")
 	if s.m[key] == nil {
@@ -83,7 +84,7 @@ func same(a, b any) bool {
 	return err1 == nil && err2 == nil && string(x) == string(y)
 }
 
-// fix setzt einen Wert, der Warden gehört. Derselbe Wert in der Datei stört nicht.
+// fix sets a value that Warden owns. The same value in the file is fine.
 func (s section) fix(key string, want any, why string) error {
 	if got, ok := s.m[key]; ok && !same(got, want) {
 		return fail(airlockFile+": "+strings.TrimPrefix(s.at+"."+key, "."), why)
@@ -104,7 +105,7 @@ const (
 	whyTimeout = "set approval_timeout in warden.yaml instead"
 )
 
-// secrets: was Warden selbst erzeugt und nur der Gateway kennt (management auch die App).
+// secrets are created by Warden and known only to the gateway; the app knows management as well.
 type secrets struct{ management, sessionKey string }
 
 func (c *Config) fixedValues(secret secrets) []fixed {
@@ -112,25 +113,25 @@ func (c *Config) fixedValues(secret secrets) []fixed {
 		{"server.port", 4111, whyOwn}, {"server.host", "0.0.0.0", whyOwn},
 		{"server.auth_required", true, whySafe}, {"server.require_agent_tokens", true, whySafe}, {"server.expose_tools_api", "none", whySafe},
 		{"server.management_api.enabled", true, whyOwn}, {"server.management_api.api_secret", secret.management, whyOwn},
-		// Ohne den Schlüssel würfelte Airlock die Session-IDs, und Regeln für „diese Session“ überstünden keinen Neustart.
+		// Without this key Airlock picks random session ids, and rules for "this session" would not survive a restart.
 		{"server.session_id_key", secret.sessionKey, whyOwn},
 		{"server.management_api.host", "127.0.0.1", whySafe}, {"server.management_api.port", 4113, whyOwn},
 		{"server.management_api.insecure_remote_bind", false, whySafe}, {"server.management_api.expose_hook_api", false, whySafe},
-		// Entscheidungen kommen nur aus der App, die die Management-API fragt. Darum kein eigener Freigabe-Kanal.
+		// Decisions come only from the app, through the management API. So Airlock gets no approval channel of its own.
 		{"approvals.provider", []string{}, "Warden is the only place for approvals, remove it"},
 		{"approvals.timeout_ms", c.TimeoutMS, whyTimeout},
-		{"approvals.grants.max_duration_ms", int64(tenYears), whyOwn}, // sonst ginge „always“ nicht
+		{"approvals.grants.max_duration_ms", int64(tenYears), whyOwn}, // otherwise "always" would not work
 		{"audit.db_path", "/data/airlock-audit.db", whyOwn},
-		// Leer: Sonst verbirgt Airlock harmlose Felder wie „key“ vor dem Nutzer, ausgeführt wird trotzdem der echte Wert.
+		// Empty: otherwise Airlock hides harmless fields such as "key" from the user but still runs the real value.
 		{"audit.redact_fields", []string{}, "would hide values you are asked to approve, remove it; audit.redact_tool_fields works"},
 		{"providers.airlock.type", "builtin", whyOwn}, {"providers.airlock.enabled", false, whySafe},
 	}
 }
 
-// oldSwitches: veraltete Schreibweisen von Airlock, die die festen Werte wieder umschalten würden.
+// oldSwitches are outdated Airlock keys that would undo the fixed values.
 var oldSwitches = map[string]bool{"expose_management_api": true, "expose_hook_api": false}
 
-// airlockConfig: user ist die airlock.yaml des Nutzers, hashes je Client der SHA-256 seines Tokens.
+// airlockConfig merges Warden's values into the user's airlock.yaml. hashes holds the SHA-256 of each client's token.
 func (c *Config) airlockConfig(user *value, hashes map[string]string, secret secrets) (map[string]any, error) {
 	out, _ := user.plain().(map[string]any)
 	if out == nil {
@@ -138,17 +139,7 @@ func (c *Config) airlockConfig(user *value, hashes map[string]string, secret sec
 	}
 	root := section{"", out}
 	for _, f := range c.fixedValues(secret) {
-		s, path := root, strings.Split(f.path, ".")
-		for _, key := range path[:len(path)-1] {
-			var err error
-			if s, err = s.sub(key); err != nil {
-				return nil, err
-			}
-		}
-		if f.path == "server.expose_tools_api" && s.m["expose_tools_api"] == false {
-			delete(s.m, "expose_tools_api") // so schrieb Airlock „none“ früher
-		}
-		if err := s.fix(path[len(path)-1], f.want, f.why); err != nil {
+		if err := root.apply(f); err != nil {
 			return nil, err
 		}
 	}
@@ -166,9 +157,25 @@ func (c *Config) airlockConfig(user *value, hashes map[string]string, secret sec
 	return out, c.addAgents(root, hashes)
 }
 
-// hideByDefault: Zwei Vorgaben von Airlock dreht Warden um, der Nutzer kann sie je Eintrag wieder einschalten.
-// forward_meta: Was ein Agent in _meta mitschickt, steht nicht in der Anfrage und nicht im Log. inherit_env: Ein
-// Kommandozeilen-Werkzeug bekäme sonst alle Geheimnisse des Gateways.
+// apply sets one fixed value, given by its path from this section.
+func (s section) apply(f fixed) error {
+	path := strings.Split(f.path, ".")
+	last := len(path) - 1
+	for _, key := range path[:last] {
+		var err error
+		if s, err = s.sub(key); err != nil {
+			return err
+		}
+	}
+	if f.path == "server.expose_tools_api" && s.m["expose_tools_api"] == false {
+		delete(s.m, "expose_tools_api") // Airlock's older spelling of "none"
+	}
+	return s.fix(path[last], f.want, f.why)
+}
+
+// hideByDefault turns two of Airlock's defaults around; the user can switch each entry back on.
+// forward_meta: what an agent sends in _meta shows up neither in the request nor in the log. inherit_env: a command line
+// tool would otherwise get all secrets of the gateway.
 func hideByDefault(out map[string]any) {
 	providers, _ := out["providers"].(map[string]any)
 	for _, p := range providers {
@@ -188,7 +195,7 @@ func hideByDefault(out map[string]any) {
 	}
 }
 
-// readAgents: Die Clients sind die Agenten aus airlock.yaml. Ihre Namen tauchen in Tokens und in der App auf.
+// readAgents: the clients are the agents from airlock.yaml. Their names appear in tokens and in the app.
 func (c *Config) readAgents(user *value) error {
 	agents := user.get("agents")
 	if !agents.isMap() || len(agents.keys) == 0 {
@@ -203,64 +210,79 @@ func (c *Config) readAgents(user *value) error {
 	return nil
 }
 
-// addAgents gibt jedem Agenten seinen Token und schließt Airlocks Vorgaben aus: Er darf nur, was ihm gegeben ist.
+// addAgents locks every agent of the file.
 func (c *Config) addAgents(root section, hashes map[string]string) error {
-	s, err := root.sub("agents")
+	agents, err := root.sub("agents")
 	if err != nil {
 		return err
 	}
-	for _, n := range c.Clients {
-		a, err := s.sub(n)
+	for _, name := range c.Clients {
+		agent, err := agents.sub(name)
 		if err != nil {
 			return err
 		}
-		if _, ok := a.m["token"]; ok {
-			return fail(airlockFile+": agents."+n+".token", "Warden hands out tokens, remove it and run ./warden token "+n)
-		}
-		if h := hashes[n]; h != "" {
-			if err := a.fix("token_sha256", h, "Warden hands out tokens, remove it and run ./warden token "+n); err != nil {
-				return err
-			}
-		} else if _, ok := a.m["token_sha256"]; ok {
-			return fail(airlockFile+": agents."+n+".token_sha256", "Warden hands out tokens, remove it and run ./warden token "+n)
-		}
-		if err := a.fix("inherit_default", false, "is fixed by Warden for safety: an agent gets only its own services"); err != nil {
+		if err := agent.lock(name, hashes[name]); err != nil {
 			return err
 		}
-		// Airlocks eigene Werkzeuge für Freigaben bleiben zu: Freigeben geht nur in Warden. Als einzelne Rohnamen nimmt
-		// Airlock sie auch bei einem Agenten mit services an.
-		deny, _ := a.m["deny"].([]any)
-		for _, b := range closedBuiltins {
-			if !slices.ContainsFunc(deny, func(x any) bool { return x == b }) {
-				deny = append(deny, b)
-			}
-		}
-		a.m["deny"] = deny
 	}
 	return nil
 }
 
-// airlockNotes: Hinweise zur Datei des Nutzers, ohne Werte zu nennen.
+// lock gives an agent its token and shuts out Airlock's defaults: it may only do what it was given.
+func (s section) lock(name, hash string) error {
+	where := airlockFile + ": agents." + name
+	handsOut := "Warden hands out tokens, remove it and run ./warden token " + name
+	if _, ok := s.m["token"]; ok {
+		return fail(where+".token", handsOut)
+	}
+	if hash != "" {
+		if err := s.fix("token_sha256", hash, handsOut); err != nil {
+			return err
+		}
+	} else if _, ok := s.m["token_sha256"]; ok {
+		return fail(where+".token_sha256", handsOut)
+	}
+	if err := s.fix("inherit_default", false, "is fixed by Warden for safety: an agent gets only its own services"); err != nil {
+		return err
+	}
+	// Airlock's own approval tools stay closed: approving is only possible in Warden. Airlock accepts single raw names
+	// here even for an agent with services.
+	deny, isList := s.m["deny"].([]any)
+	if !isList && s.m["deny"] != nil {
+		return fail(where+".deny", "expected a list, for example [github/delete_repo]")
+	}
+	for _, b := range closedBuiltins {
+		if !slices.Contains(deny, any(b)) {
+			deny = append(deny, b)
+		}
+	}
+	s.m["deny"] = deny
+	return nil
+}
+
+// airlockNotes returns hints about the user's file, without naming values.
 func (c *Config) airlockNotes(user *value) []string {
-	var notes []string
 	providers := user.get("providers")
 	if !providers.isMap() {
 		return nil
 	}
+	var notes []string
 	for _, name := range providers.keys {
-		p := providers.items[name]
-		if h := p.get("headers"); h.isMap() {
-			for _, k := range h.keys {
-				if v, _ := h.items[k].str(); v != "" && secretRE.MatchString(k) && !refsRE.MatchString(v) {
-					notes = append(notes, fmt.Sprintf("airlock.yaml: providers.%s.headers.%s looks like a secret in plain text; ${NAME} here and NAME=… in secrets.env keeps it out of this file", name, k))
-				}
+		headers := providers.items[name].get("headers")
+		if !headers.isMap() {
+			continue
+		}
+		for _, k := range headers.keys {
+			if v, _ := headers.items[k].str(); v != "" && secretRE.MatchString(k) && !refsRE.MatchString(v) {
+				notes = append(notes, fmt.Sprintf("airlock.yaml: providers.%s.headers.%s looks like a secret in plain text; ${NAME} here and NAME=… in secrets.env keeps it out of this file", name, k))
 			}
 		}
 	}
 	return notes
 }
 
-// samePath: Die Datei des Nutzers und die erzeugte heißen beide leicht airlock.yaml. Überschreiben wäre fatal.
+// samePath reports whether both names lead to one file. The user's file and the generated one can both be called
+// airlock.yaml, and overwriting the user's would destroy it.
 func samePath(a, b string) bool {
 	x, err1 := filepath.Abs(a)
 	y, err2 := filepath.Abs(b)

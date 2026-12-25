@@ -14,7 +14,7 @@ const (
 	argLimit  = 8 << 10
 	maxFields = 40
 	keyLimit  = 200
-	// Tiefer verschachteltes wird nicht eingerückt, die Ausgabe wüchse sonst quadratisch.
+	// Deeper nesting is not indented, or the output would grow quadratically.
 	maxIndentDepth = 32
 
 	redacted     = "[REDACTED]"
@@ -22,7 +22,7 @@ const (
 )
 
 type argField struct {
-	// Key ist leer, wenn die Argumente kein Objekt sind.
+	// Key is empty if the arguments are not an object.
 	Key   string `json:"key"`
 	Type  string `json:"type"`
 	Value string `json:"value"`
@@ -35,19 +35,19 @@ type argsView struct {
 	Hint      string     `json:"hint,omitempty"`
 }
 
-// viewArgs zeigt jedes Feld einzeln: In einem gemeinsamen Textblock könnte ein Zeilenumbruch im Wert
-// weitere Felder vortäuschen. full hebt die Kürzung auf.
+// viewArgs shows every field separately: in one shared text block a line break in a value could fake further
+// fields. full turns truncation off.
 func viewArgs(raw json.RawMessage, full bool) argsView {
 	return argsWithin(splitArgs(raw), len(raw), full, argLimit, maxFields)
 }
 
-// Im Log stehen viele Aufrufe auf einer Seite: dort weniger je Aufruf. Ganz zu sehen ist alles an der Anfrage selbst.
+// The log shows many calls on one page, so each gets less room. The request itself shows everything.
 const (
 	logArgLimit  = 1 << 10
 	logMaxFields = 12
 )
 
-// logArgs: die Parameter eines Aufrufs im Log, wie an der Anfrage dargestellt, ohne Airlocks eigenes Feld _airlock.
+// logArgs: the parameters of a call in the log, displayed as on the request, without Airlock's own field _airlock.
 func logArgs(raw json.RawMessage) argsView {
 	fields := slices.DeleteFunc(splitArgs(raw), func(f rawField) bool { return f.key == "_airlock" })
 	return argsWithin(fields, len(raw), false, logArgLimit, logMaxFields)
@@ -89,7 +89,7 @@ func argsWithin(fields []rawField, size int, full bool, argLimit, maxFields int)
 	return v
 }
 
-// fairShare teilt total so auf, dass kleine Felder ganz bleiben und ein großes keines verdrängt.
+// fairShare divides total so that small fields stay whole and a large one crowds out none.
 func fairShare(sizes []int, total int) int {
 	s := slices.Sorted(slices.Values(sizes))
 	for i, n := range s {
@@ -105,11 +105,11 @@ func fairShare(sizes []int, total int) int {
 func byteSize(n int) string {
 	switch {
 	case n >= 1<<20:
-		return strings.Replace(fmt.Sprintf("%.1f MB", float64(n)/(1<<20)), ".", ",", 1)
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
 	case n >= 1<<10:
 		return fmt.Sprintf("%d KB", n>>10)
 	}
-	return fmt.Sprintf("%d Byte", n)
+	return fmt.Sprintf("%d bytes", n)
 }
 
 type rawField struct {
@@ -117,7 +117,7 @@ type rawField struct {
 	raw json.RawMessage
 }
 
-// splitArgs behält Reihenfolge und doppelte Schlüssel, eine Map verschluckte beides.
+// splitArgs keeps the order and duplicate keys; a map would lose both.
 func splitArgs(raw json.RawMessage) []rawField {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
@@ -167,7 +167,7 @@ func (f rawField) view(limit int) argField {
 	return a
 }
 
-// text liefert Zeichenketten entschlüsselt. Verschachteltes bleibt JSON (nested), samt seinen Escapes.
+// text returns strings decoded. Nested values stay JSON (nested), including their escapes.
 func (f rawField) text() (text string, nested bool) {
 	switch f.raw[0] {
 	case '"':
@@ -181,7 +181,7 @@ func (f rawField) text() (text string, nested bool) {
 	return string(f.raw), true
 }
 
-// hasForeignLetters prüft alles, auch was gekürzt nicht zu sehen ist.
+// hasForeignLetters checks everything, including what truncation hides.
 func hasForeignLetters(r airlock.Request) bool {
 	for _, s := range []string{r.Tool, r.AgentID, r.Reason, r.Note} {
 		if mixedScripts(s, false) {

@@ -6,8 +6,8 @@
 <title>Warden</title>
 <meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)">
-<!-- Vom Home-Bildschirm als eigene App (ohne Safari-Leisten); Statusleiste dunkle Schrift auf hell, im
-     Dunkelmodus hell auf dunkel (iOS richtet sich nach theme-color). -->
+<!-- From the home screen it runs as an app of its own (without Safari's bars). iOS picks the colour of the status bar
+     text from theme-color. -->
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -17,6 +17,9 @@
 <link rel="icon" type="image/png" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/requests.css">
+<link rel="stylesheet" href="/log.css">
+<link rel="stylesheet" href="/rules.css">
 <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -66,7 +69,6 @@
   <div role="status"><button id="message" class="message" type="button" hidden></button></div>
   <button id="more" class="more" type="button" hidden></button>
 </div>
-<!-- Schwebende Tab-Leiste wie in iOS-Apps: Requests (Start), Log, Rules, Settings. -->
 <nav id="tabs" class="tabs" aria-label="Sections" hidden>
   <button type="button" data-tab="list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 13.5h4.5l1.5 2.5h5l1.5-2.5h4.5"/><path d="M5.5 5h13l2 8.5V19H3.5v-5.5z"/></svg><span>Requests</span><b id="badge" class="badge" hidden></b></button>
   <button type="button" data-tab="log"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5h11M9 12h11M9 17.5h11"/><circle cx="4.75" cy="6.5" r="1.1"/><circle cx="4.75" cy="12" r="1.1"/><circle cx="4.75" cy="17.5" r="1.1"/></svg><span>Log</span></button>

@@ -23,4 +23,4 @@ if [ -f data/bitwarden ]; then
   sed "s|bridge.name: wlogin-|bridge.name: wltest-|;s|@sessionDir@|$D/run/session|;s|@serverAddresses@|11.231.0.99|;s|@bitwardenHosts@|vault.test|" ../../realm/login-store-bitwarden.yaml > data/store.yaml
   echo "VAULTWARDEN=$(nix build --no-link --print-out-paths --impure --expr "(builtins.getFlake \"git+file://$repo\").inputs.nixpkgs.legacyPackages.x86_64-linux.vaultwarden")" >> data/compose.env
 fi
-. ./lib.sh; $DC up -d 2>&1 | tail -1; for _ in $(seq 60); do [ "$(call agent-a "$H" liste 2>/dev/null)" = "200 browser-login_find, browser-login_login, secrets_search" ] && break; sleep 1; done; $DC ps -a --format '{{.Name}} {{.Status}}'
+. ./lib.sh; $DC up -d 2>&1 | tail -1; for _ in $(seq 60); do [ "$(call agent-a "$H" list 2>/dev/null)" = "200 browser-login_find, browser-login_login, secrets_search" ] && break; sleep 1; done; $DC ps -a --format '{{.Name}} {{.Status}}'

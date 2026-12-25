@@ -68,18 +68,20 @@ services:
     depends_on: [net, gateway]
 
   caddy:
+    <<: *hardened
     profiles: [caddy]
-    image: caddy:2
-    cap_drop: [ALL]
+    # By digest (multi-arch index of caddy:2, 2026-12-25). To update: new digest, then compose/e2e/run.sh.
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     cap_add: [NET_BIND_SERVICE]
-    restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 200
     environment: { WARDEN_DOMAIN: "${WARDEN_DOMAIN:-not-configured.invalid}" }
     ports: ["80:80", "443:443"]
     volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy-data:/data", "caddy-config:/config"]
     networks: [edge]
     depends_on: [net]
 
-  # Harmless MCP server to try things out: it only echoes text. Remove "demo" from warden.yaml when you are done.
+  # Harmless MCP server to try things out: it only echoes text. Remove "demo" from airlock.yaml when you are done.
   demo:
     <<: *hardened
     image: warden-demo

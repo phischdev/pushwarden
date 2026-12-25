@@ -1,6 +1,6 @@
-# Prüft login-firewall.nix mit der echten Firewall von NixOS, in einem eigenen Netz-Namensraum ohne root und ohne KVM:
+# Checks login-firewall.nix with the real NixOS firewall, in a network namespace of its own, without root and without KVM:
 #   nix run --impure --expr '(builtins.getFlake "git+file://'$PWD'").inputs.nixpkgs.legacyPackages.x86_64-linux.callPackage ./nix/login-firewall-test.nix { }'
-# Erwartet: "login: closed" und "other: OPEN".
+# Expected: "login: closed" and "other: OPEN".
 { lib, nixos, writeShellScriptBin, iproute2, iptables, socat, coreutils, bash, util-linux, gnugrep, kmod, procps }:
 let
   system = nixos { imports = [ ./login-firewall.nix ]; boot.isContainer = true; system.stateVersion = "25.11"; networking.firewall.allowedTCPPorts = [ 2222 ]; };

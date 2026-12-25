@@ -15,7 +15,7 @@ func TestBuildActivity(t *testing.T) {
 	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
 	tool := "firetv/elevated:list-build-profiles"
 	rows := []airlock.AuditRow{
-		// neueste zuerst, wie Airlock sie liefert
+		// newest first, as Airlock returns them
 		{ID: 9, At: at(80), AgentID: "agent-a", Tool: "ha:GetLiveContext", Result: "success", RequestID: "auto", DurationMS: 40},
 		{ID: 8, At: at(80), AgentID: "agent-a", Tool: "ha:GetLiveContext", Result: "dispatched", RequestID: "auto"},
 		{ID: 7, At: at(79), AgentID: "agent-a", Tool: "ha:GetLiveContext", Result: "received", RequestID: "auto"},
@@ -27,8 +27,8 @@ func TestBuildActivity(t *testing.T) {
 		{ID: 1, At: at(-10), AgentID: "agent-a", Tool: "tv_old", Result: "denied", RequestID: "old"},
 	}
 	decisions := []store.LogEntry{
-		{At: at(71), Agent: "agent-a", Tool: tool, SessionID: "s1", Result: "abgelehnt"},
-		{At: at(51), Agent: "agent-a", Tool: tool, SessionID: "s1", Result: "freigegeben"},
+		{At: at(71), Agent: "agent-a", Tool: tool, SessionID: "s1", Result: "denied"},
+		{At: at(51), Agent: "agent-a", Tool: tool, SessionID: "s1", Result: "approved"},
 	}
 	got := buildActivity(rows, decisions, map[string]string{"s1": "iPhone"})
 	want := []struct{ id, outcome, by, reason string }{
@@ -64,7 +64,7 @@ func TestActivityOpenCalls(t *testing.T) {
 	}
 }
 
-// Der Ersatztext aus Airlock ist keine Begründung.
+// Airlock's placeholder text is not a reason.
 func TestPlaceholderIsNoReason(t *testing.T) {
 	for _, text := range []string{"(no reason given)"} {
 		v := buildActivity([]airlock.AuditRow{{ID: 1, AgentID: "a", Tool: "x", Result: "received", RequestID: "r", Reason: text}}, nil, nil)
@@ -74,17 +74,18 @@ func TestPlaceholderIsNoReason(t *testing.T) {
 	}
 }
 
-// Im Log stehen die Parameter jedes Aufrufs, wie an der Anfrage; Airlocks eigenes Feld nicht, Geschwärztes bleibt es.
+// The log shows the parameters of every call as on the request; without Airlock's own field, and redacted values
+// stay redacted.
 func TestLogShowsParameters(t *testing.T) {
 	rows := []airlock.AuditRow{{ID: 1, At: start, AgentID: "agent-a", Tool: "mail/send", Result: "success", RequestID: "x",
-		Args: json.RawMessage(`{"to":"a@b","token":"[REDACTED]","_airlock":{"reason":"weil"},"body":"` + strings.Repeat("x", 3000) + `"}`)}}
+		Args: json.RawMessage(`{"to":"a@b","token":"[REDACTED]","_airlock":{"reason":"because"},"body":"` + strings.Repeat("x", 3000) + `"}`)}}
 	v := buildActivity(rows, nil, nil)[0]
 	if v.Args == nil || len(v.Args.Fields) != 3 || v.Args.Fields[0].Key != "to" || v.Args.Fields[1].Value != `"[hidden by Airlock]"` && v.Args.Fields[1].Value != "[hidden by Airlock]" ||
 		!v.Args.Truncated || !v.Args.Fields[2].Cut {
 		t.Fatalf("%+v", v.Args)
 	}
-	rows[0].Args = json.RawMessage(`{"_airlock":{"reason":"weil"}}`)
+	rows[0].Args = json.RawMessage(`{"_airlock":{"reason":"because"}}`)
 	if v := buildActivity(rows, nil, nil)[0]; v.Args != nil {
-		t.Error("nur _airlock heißt: keine Parameter")
+		t.Error("only _airlock means no parameters")
 	}
 }

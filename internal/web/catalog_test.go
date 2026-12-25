@@ -29,7 +29,7 @@ func (f *catalogAirlock) Policy(context.Context) (airlock.Policy, error) {
 	return airlock.ParsePolicy([]byte(f.policy))
 }
 
-// Die Gruppen heißen hier absichtlich anders als heute: Der Katalog nimmt keine Namen an.
+// These group names are made up on purpose: the catalog assumes no names.
 const policySample = `{"agents":["claude-laptop","agent-a","test"],"tree":{
  "services":[{"id":"tv","match":["mj/tv__*"],"levels":[{"id":"normal","includes":[],"covers":["normal"]},{"id":"admin","includes":["normal"],"covers":["admin","normal"]},{"id":"empty","includes":[],"covers":["empty"]}]}],
  "agents":{"claude-laptop":["tv"],"agent-a":["tv"]},
@@ -45,7 +45,7 @@ func TestCatalog(t *testing.T) {
 	s.app.cfg.Airlock = al
 	raw := s.b.want(200, "GET", "/api/catalog", "").Body.String()
 	if strings.Contains(raw, "agent-a") || strings.Contains(raw, "policy") {
-		t.Error("Der Katalog ist ein Verzeichnis, Regeln stehen unter Active")
+		t.Error("the catalog is a directory, rules do not belong in it")
 	}
 	var v catalogView
 	if err := json.Unmarshal([]byte(raw), &v); err != nil {
@@ -60,7 +60,7 @@ func TestCatalog(t *testing.T) {
 		}
 	}
 	walk(v.Nodes)
-	// Ebenen in der Reihenfolge aus airlock.yaml, leere fehlen, nicht Eingeordnetes zuletzt unter „Unsorted“.
+	// Levels in the order of airlock.yaml, empty ones left out, unsorted tools last under “Unsorted”.
 	if n := got["tv"]; len(v.Nodes) != 1 || n.Count != 4 || len(n.Children) != 3 || n.Children[0].Label != "normal" || n.Children[1].Label != "admin" ||
 		n.Children[2].Label != "Unsorted" || !n.Children[2].Unsorted || n.Children[2].Children[0].Key != "mj/tv__odd" {
 		t.Errorf("%+v", v.Nodes)
@@ -73,11 +73,11 @@ func TestCatalog(t *testing.T) {
 	}
 	s.b.want(200, "GET", "/api/catalog", "")
 	if al.fetched != 1 {
-		t.Errorf("Liste %d-mal geholt", al.fetched)
+		t.Errorf("list fetched %d times", al.fetched)
 	}
 }
 
-// Der Katalog ist nur zum Ansehen: Außer der einen Leseroute gibt es nichts.
+// The catalog is read-only: there is nothing but the one read route.
 func TestCatalogIsReadOnly(t *testing.T) {
 	s := newSite(t, decide.Config{Rules: true})
 	for _, r := range s.app.routes() {

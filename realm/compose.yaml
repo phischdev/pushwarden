@@ -1,15 +1,18 @@
-# Realm warden: Airlock (entscheidet und führt aus), Warden (App zum Freigeben), harmloser Probe-Server.
+# Realm warden for NixOS: Airlock (decides and executes), Warden (the approval app), a harmless demo server (probe).
+# nix/module.nix fills in the @…@ values.
 #
-#   Agent ---------> netz:4111 (Airlock) --> probe:8080/mcp
-#   Caddy ---------> netz:8798 (Warden)  --127.0.0.1:4113--> Airlock (Management)
-#   Agent im Container --upstream--> agents-relay:4111 --> netz:4111 (Airlock)
-#   Airlock --> upstream-relay:8080 --upstream--> MCP-Server (services.warden.upstream.address)
-#   Warden --CONNECT--> ausgang:8790 --> Apple, Google, Mozilla (nur Push)
+#   agent ---------> netz:4111 (Airlock) --> probe:8080/mcp
+#   Caddy ---------> netz:8798 (Warden)  --127.0.0.1:4113--> Airlock (management)
+#   agent in a container --upstream--> agents-relay:4111 --> netz:4111 (Airlock)
+#   Airlock --> upstream-relay:8080 --upstream--> MCP server (services.warden.upstream.address)
+#   Warden --CONNECT--> ausgang:8790 --> Apple, Google, Mozilla (pushes only)
 #
-# Das Netz "intern" hat keinen Weg nach außen und veröffentlicht keine Ports. Der Host (Caddy, test-airlock.sh)
-# erreicht es über die feste Adresse 10.87.0.10. Nur "ausgang" hat Internet und lässt nur die Push-Dienste durch.
-# 10.87.0.0/24 statt 172.x: Docker vergibt 172.16.0.0/12 selbst, so kann es keine Überschneidung geben.
-x-hart: &hart
+# "netz" (net), "intern" (internal) and "ausgang" (egress) keep their old German names: renaming a network with a fixed
+# address range would make an update of a running server fail.
+# The network "intern" has no way out and publishes no ports. The host (Caddy, test-airlock.sh) reaches it at the fixed
+# address 10.87.0.10. Only "ausgang" (the push proxy) has internet, and it lets only the push services through.
+# 10.87.0.0/24 instead of 172.x: Docker hands out 172.16.0.0/12 itself, so nothing can overlap.
+x-hardened: &hardened
   init: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
@@ -18,13 +21,14 @@ x-hart: &hart
   logging: { driver: json-file, options: { max-size: 5m, max-file: "3" } }
 
 services:
-  # Hält nur Netz und Adresse. Airlock und Warden teilen sich diesen Namensraum, damit Airlocks Management-API auf
-  # 127.0.0.1 bleiben kann. Mit "service:airlock" wäre Warden nach jedem Airlock-Neustart ohne Netz (nachgestellt).
+  # Holds network and address only. Airlock and Warden share this namespace, so that Airlock's management API can stay on
+  # 127.0.0.1. With "service:airlock", Warden would have no network after every restart of Airlock.
   netz:
-    <<: *hart
-    # beide mit build: sonst versucht Compose, das Image zu laden, bevor es gebaut ist
+    <<: *hardened
+    # Both with build: otherwise Compose tries to pull the image before it is built. The tag is a hash of the files in
+    # airlock/, so every change there builds a new image.
     build: { context: /etc/realms/warden/airlock }
-    image: warden-airlock:e2057ba-w13
+    image: warden-airlock:@airlockTag@
     entrypoint: ["sleep", "infinity"]
     user: "10013:10013"
     mem_limit: 16m
@@ -34,20 +38,20 @@ services:
       intern: { ipv4_address: 10.87.0.10, aliases: [airlock] }
 
   airlock:
-    <<: *hart
+    <<: *hardened
     build: { context: /etc/realms/warden/airlock }
-    image: warden-airlock:e2057ba-w13
-    # 10001 ist schon signal-cli (realm-ai.nix)
+    image: warden-airlock:@airlockTag@
+    # A user without an account on the host, like all 100xx here
     user: "10010:10010"
     network_mode: "service:netz"
     tmpfs: ["/tmp:size=16m,mode=1777"]
     mem_limit: 384m
     pids_limit: 100
     env_file:
-      # MANAGEMENT_API_SECRET, WARDEN_HOOK_TOKEN; raw: ein $ im Wert läse Compose sonst als Variable
+      # MANAGEMENT_API_SECRET, WARDEN_HOOK_TOKEN; raw: Compose would otherwise read a $ in a value as a variable
       - { path: @airlockEnv@, format: raw }
     volumes:
-      # create_host_path: false, sonst legt Docker bei fehlender Datei still einen Ordner an
+      # create_host_path: false, otherwise Docker silently creates a folder when the file is missing
       - type: bind
         source: @airlockConfig@
         target: /config/airlock.yaml
@@ -62,13 +66,13 @@ services:
       interval: 30s
       timeout: 5s
       start_period: 20s
-      # schnell gesund, damit "up --wait" nicht 30 s auf die erste Prüfung wartet
+      # healthy soon, so that "up --wait" does not wait 30 s for the first check
       start_interval: 2s
-    # Airlock verbindet sich selbst neu, wenn der Probe-Server später kommt
+    # Airlock reconnects by itself when the demo server comes later
     depends_on: [netz, probe]
 
   warden:
-    <<: *hart
+    <<: *hardened
     image: local/warden:nix
     network_mode: "service:netz"
     mem_limit: 128m
@@ -79,16 +83,15 @@ services:
     environment:
       WARDEN_LISTEN: 0.0.0.0:8798
       WARDEN_DB: /data/warden.db
-      # Passkeys, Push und die App auf dem Home-Bildschirm hängen an diesem Namen: nicht ändern.
+      # Passkeys, pushes and the app on the home screen are bound to this name: do not change it.
       WARDEN_ORIGIN: https://@domain@
       WARDEN_RP_ID: @domain@
-      # Kontaktangabe für die Push-Dienste. Apple lehnt .internal mit 403 BadJwtToken ab (nachgestellt 13.12.), ohne
-      # Angabe nähme Warden die eigene Adresse. Neutral statt echter Adresse, damit nichts Persönliches hinausgeht.
+      # Contact for the push services. Apple refuses .internal with 403 BadJwtToken; without a value Warden would send its own
+      # address. Neutral instead of a real address, so that nothing personal goes out.
       WARDEN_VAPID_SUBJECT: https://example.com
       WARDEN_PUSH_PROXY: http://ausgang:8790
-      WARDEN_HARMLESS_FILE: /harmlos
-      # Regeln aus drei Achsen (Für, Was, Dauer; freigeben und sperren). Braucht die Airlock-Patches
-      # grant-this-call und deny-grants (Image e2057ba-w10).
+      WARDEN_HARMLESS_FILE: /harmless
+      # Rules on three axes (who, what, how long; approve and block). Needs the Airlock patches grant-this-call and deny-grants.
       WARDEN_RULES: "true"
     volumes:
       - type: bind
@@ -96,14 +99,14 @@ services:
         target: /data
         bind: { create_host_path: false }
       - type: bind
-        source: /etc/realms/warden/harmlos
-        target: /harmlos
+        source: /etc/realms/warden/harmless
+        target: /harmless
         read_only: true
         bind: { create_host_path: false }
     depends_on: [netz, airlock, ausgang]
 
   ausgang:
-    <<: *hart
+    <<: *hardened
     image: local/warden:nix
     command: ["ausgang"]
     environment: { WARDEN_LISTEN: "0.0.0.0:8790" }
@@ -112,11 +115,11 @@ services:
     pids_limit: 50
     networks: [intern, push]
 
-  # Zwei Durchreichen statt eines gemeinsamen Netzes: hinge "netz" selbst in upstream, kämen die Agenten auch an Warden
-  # (8798), und Airlock bekäme einen Weg ins Internet. So geht je Richtung genau ein Port, und MCP-Server und Agenten
-  # brauchen keinen Netzumbau. Weitere Namen der Agenten-Durchreiche im Netz upstream: upstream.agentRelayAliases.
+  # Two relays instead of a shared network: if "netz" itself joined upstream, the agents would also reach Warden (8798), and
+  # Airlock would get a way to the internet. This way exactly one port is open per direction, and MCP server and agents keep
+  # their networks. More names for agents-relay in the upstream network: upstream.agentRelayAliases.
   agents-relay:
-    <<: *hart
+    <<: *hardened
     image: local/warden-relay:nix
     command: ["TCP-LISTEN:4111,fork,reuseaddr,max-children=40", "TCP:10.87.0.10:4111"]
     mem_limit: 32m
@@ -124,7 +127,7 @@ services:
     networks: { intern: {}, upstream: { aliases: @agentAliases@ } }
 
   upstream-relay:
-    <<: *hart
+    <<: *hardened
     image: local/warden-relay:nix
     command: ["TCP-LISTEN:8080,fork,reuseaddr,max-children=40", "TCP:@upstream@"]
     mem_limit: 32m
@@ -132,9 +135,9 @@ services:
     networks: { intern: {}, upstream: {} }
 
   probe:
-    <<: *hart
+    <<: *hardened
     build: { context: /etc/realms/warden/probe }
-    image: warden-probe:1
+    image: warden-probe:@probeTag@
     user: "10012:10012"
     mem_limit: 128m
     pids_limit: 50
@@ -145,5 +148,5 @@ networks:
     internal: true
     ipam: { config: [{ subnet: 10.87.0.0/24 }] }
   push: {}
-  # Netz des MCP-Servers und der Agenten in Containern, gehört nicht diesem Realm (services.warden.upstream.network)
+  # Network of the MCP server and the agents in containers; not part of this realm (services.warden.upstream.network)
   upstream: { external: true, name: @network@ }

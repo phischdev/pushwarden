@@ -8,7 +8,7 @@ search() { mg GET /hitl/grants >/dev/null; call agent-a "$H" secrets/search "{\"
 same "before the setup" "$(as_agent simple)" "200 store_needs_setup [isError]"
 setup() { # the real script through a real terminal, answering its three questions
   (for v in "$(jq -r .clientId data/bw-account.json)" "$(jq -r .clientSecret data/bw-account.json)" "$1"; do sleep 10; printf '%s\r' "$v"; done; sleep 20) | script -qec "sudo -n unshare -m bash $PWD/setup-here.sh" /dev/null | tr -d '\r' > /tmp/wls; }
-setup "$(jq -r .password data/bw-account.json)"; check "setup in a terminal" "$(tail -3 /tmp/wls)" "Fertig."; check "  key encrypted for this server" "$(tail -3 /tmp/wls)" "credential ok"
+setup "$(jq -r .password data/bw-account.json)"; check "setup in a terminal" "$(tail -3 /tmp/wls)" "Done."; check "  key encrypted for this server" "$(tail -3 /tmp/wls)" "credential ok"
 hits() { local n=0 v; while read -r v; do n=$((n + $(grep -caF -- "$v" "$1"))); done < <(jq -r '.[]' data/canaries.json data/bw-account.json; $I --entrypoint cat node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb /d/data/run/session/key 2>/dev/null; echo); echo "$n hits"; }
 for _ in $(seq 60); do [[ "$(search simple)" == *simple* ]] && break; sleep 1; done
 same "search" "$(search sim)" "200 simple"
@@ -19,7 +19,7 @@ same "page URL of another site" "$(as_agent https://elsewhere.test/login)" "200 
 echo "== a password changed on another device"; same "before" "$(as_agent wrong)" "200 wrong_credentials [isError]"
 check "changed there" "$($I --network wl_vault --tmpfs /tmp local/warden-login-bitwarden:nix /d/edit-entry.mjs 2>&1)" edited
 same "first login fails, the store syncs" "$(as_agent wrong)" "200 try_again [isError]"; same "second one works" "$(as_agent wrong)" "200 logged_in"
-echo "== a setup with a typo"; setup wrong-password; check "says so" "$(tail -4 /tmp/wls)" "nichts geändert"; same "leaves the connection alone" "$(as_agent simple)" "200 logged_in"
+echo "== a setup with a typo"; setup wrong-password; check "says so" "$(tail -4 /tmp/wls)" "Nothing has changed"; same "leaves the connection alone" "$(as_agent simple)" "200 logged_in"
 echo "== restarts"; $DC restart secret-store store-egress >/dev/null 2>&1; sleep 8; same "after a restart of the service" "$(as_agent simple)" "200 logged_in"
 docker stop wl-vault-1 >/dev/null; same "Bitwarden unreachable: last copy" "$(as_agent simple)" "200 logged_in"; same "  an unknown entry makes it sync" "$(as_agent nothing)" "200 entry_unavailable [isError]"; check "  and it says that this failed" "$($DC logs --no-log-prefix --tail 8 secret-store)" sync_failed; docker start wl-vault-1 >/dev/null; sleep 3
 echo "== what can be seen"

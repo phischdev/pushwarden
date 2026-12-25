@@ -1,5 +1,5 @@
-# Logins für Agenten: secret-store und browser-login hinter Airlock (Code und README in login/). Standardmäßig aus.
-# Aufbau: realm/login.yaml. Airlocks Regeln dafür schreibt der Aufrufer in seine airlock.yaml, siehe login/README.md.
+# Logins for agents: secret-store and browser-login behind Airlock (code and README in login/). Off by default.
+# Layout: realm/login.yaml. The caller writes Airlock's rules for it into airlock.yaml, see login/README.md.
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.warden.login;
@@ -28,54 +28,54 @@ in
   imports = [ ./login-bitwarden.nix ];
 
   options.services.warden.login = {
-    enable = lib.mkEnableOption "Logins für Agenten (secret-store und browser-login)";
+    enable = lib.mkEnableOption "logins for agents (secret-store and browser-login)";
     agentBrowsers = lib.mkOption {
       type = lib.types.attrsOf (lib.types.strMatching "[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+");
       default = { };
       example = { agent-a = "10.87.16.10"; };
       description = ''
-        Name des Agenten in Airlock und Adresse seines Browsers. Je Agent entsteht ein eigenes internes Netz
-        warden-login-<agent> (/24 um die Adresse); dort antwortet agent-relay auf Port 9223. Ein gemeinsames Netz hieße,
-        dass ein Agent den Browser des anderen steuern und dessen Sitzung übernehmen kann.
+        Name of the agent in Airlock and address of its browser. Every agent gets an internal network of its own,
+        warden-login-<agent> (the /24 around the address); agent-relay answers there on port 9223. With a shared network,
+        one agent could control another's browser and take over its session.
       '';
     };
     serverAddresses = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       example = [ "203.0.113.7" ];
-      description = "Öffentliche Adressen dieses Servers. Das Login-Chromium darf sie nicht ansteuern; aus Docker heraus führten sie auf den Server selbst.";
+      description = "Public addresses of this server. The login Chromium may not open them; from inside Docker they would lead to the server itself.";
     };
-    publicKey = lib.mkOption { type = lib.types.attrsOf lib.types.str; description = "Öffentlicher Schlüssel von browser-login (JWK, X25519), aus login/src/shared/new-keys.ts."; };
-    files.storeToken = path "Token, mit dem Airlock secret-store aufruft; lesbar für UID 10016.";
-    files.vaultKey = path "Nur ohne Bitwarden: Schlüssel der Tresor-Datei, 32 Byte base64; lesbar für UID 10016.";
-    files.loginToken = path "Token, mit dem Airlock browser-login aufruft; lesbar für UID 10017.";
-    files.serviceToken = path "Token des Airlock-Agenten browser-login; lesbar für UID 10017.";
-    files.privateKey = path "Privater Schlüssel von browser-login (JWK); lesbar für UID 10017.";
+    publicKey = lib.mkOption { type = lib.types.attrsOf lib.types.str; description = "Public key of browser-login (JWK, X25519), from login/src/shared/new-keys.ts."; };
+    files.storeToken = path "Token with which Airlock calls secret-store; readable for UID 10016.";
+    files.vaultKey = path "Only without Bitwarden: key of the vault file, 32 bytes in base64; readable for UID 10016.";
+    files.loginToken = path "Token with which Airlock calls browser-login; readable for UID 10017.";
+    files.serviceToken = path "Token of the Airlock agent browser-login; readable for UID 10017.";
+    files.privateKey = path "Private key of browser-login (JWK); readable for UID 10017.";
   };
 
-  config = lib.mkIf cfg.enable (lib.mkMerge [ (import ./login-firewall.nix) {
+  config = lib.mkIf cfg.enable (lib.mkMerge [ (import ./login-firewall.nix { inherit config; }) {
     services.warden.extraCompose = [ composeFile ] ++ lib.optional (!cfg.bitwarden.enable) fileStore;
     services.warden.extraImages = [ image browserImage ];
     systemd.tmpfiles.rules = [ "d ${storeDir} 0700 10016 10016 -" ];
     assertions = [
       {
         assertion = lib.allUnique (map subnet (lib.attrValues cfg.agentBrowsers));
-        message = "services.warden.login.agentBrowsers: Jeder Agent braucht ein eigenes /24.";
+        message = "services.warden.login.agentBrowsers: every agent needs a /24 of its own.";
       }
       {
         assertion = lib.all (n: builtins.match "[a-z0-9][a-z0-9-]*" n != null) agents;
-        message = "services.warden.login.agentBrowsers: Namen nur aus a-z, 0-9 und Bindestrich.";
+        message = "services.warden.login.agentBrowsers: names may contain only a-z, 0-9 and hyphens.";
       }
       {
         assertion = !(cfg.publicKey ? d);
-        message = "services.warden.login.publicKey enthält den privaten Schlüssel (Feld d). Er stünde damit lesbar im Nix-Store.";
+        message = "services.warden.login.publicKey contains the private key (field d). Everyone could read it in the Nix store.";
       }
       {
-        assertion = lib.all (u: lib.hasInfix u (if config.services.warden.render.enable then builtins.toJSON config.services.warden.render.settings else config.services.warden.renderedConfig)) [ "http://secret-store:8080/mcp" "http://browser-login:8080/mcp" ];
-        message = "services.warden.login: airlock.yaml kennt secret-store oder browser-login nicht, siehe login/README.md.";
+        assertion = lib.all (u: lib.hasInfix u (if config.services.warden.render.enable then builtins.toJSON config.services.warden.render.airlock else config.services.warden.renderedConfig)) [ "http://secret-store:8080/mcp" "http://browser-login:8080/mcp" ];
+        message = "services.warden.login: airlock.yaml does not know secret-store or browser-login, see login/README.md.";
       }
       {
         assertion = lib.all (p: lib.elem p airlock.patches) [ "forward-cancel" "approval-receipt" ];
-        message = "services.warden.login braucht die Airlock-Patches forward-cancel (sonst bleiben Anfragen stehen, auf die niemand mehr wartet) und approval-receipt (ohne Beleg öffnet der secret-store nichts).";
+        message = "services.warden.login needs the Airlock patches forward-cancel (otherwise requests stay open that nobody waits for) and approval-receipt (without a receipt, secret-store opens nothing).";
       }
     ];
   } ]);

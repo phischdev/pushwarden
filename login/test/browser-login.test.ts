@@ -28,13 +28,13 @@ test('belongsTo takes parent domains, not siblings or look-alikes', () => {
   assert.ok(!belongsTo('a.shop.test', ['shop.test']));
 });
 
-test('limiter pauses after three unverified attempts and recovers', () => {
+test('limiter pauses after three rejected attempts and recovers', () => {
   const l = new Limiter();
-  for (const t of [0, 1, 2]) l.unverified('shop', t);
+  for (const t of [0, 1, 2]) l.failed('shop', t);
   assert.ok(l.paused('shop', 3));
   assert.ok(!l.paused('other', 3));
   assert.ok(!l.paused('shop', 15 * 60_000 + 3));
-  l.verified('shop');
+  l.succeeded('shop');
   assert.ok(!l.paused('shop', 3));
 });
 

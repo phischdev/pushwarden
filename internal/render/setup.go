@@ -15,7 +15,7 @@ import (
 	"sort"
 )
 
-// Owner: wem eine Datei gehören soll. Leer heißt: nicht ändern, sie bleibt bei dem, der render aufruft.
+// Owner says who should own a file. The zero value changes nothing: the file stays with whoever runs render.
 type Owner struct {
 	UID, GID int
 	Set      bool
@@ -23,7 +23,7 @@ type Owner struct {
 
 func (o Owner) set() bool { return o.Set }
 
-// Env: die Variablen, die docker compose braucht.
+// Env returns the variables docker compose needs.
 func Env(input string) (string, error) {
 	doc, err := Load(input)
 	if err != nil {
@@ -40,8 +40,8 @@ func Env(input string) (string, error) {
 	return fmt.Sprintf("# Written by ./warden apply, do not edit. Source: warden.yaml\nWARDEN_DOMAIN=%s\nWARDEN_ORIGIN=%s\nCOMPOSE_PROFILES=%s\n", c.Domain, c.Origin(), profiles), nil
 }
 
-// Token legt für einen Client (einen Agenten aus airlock.yaml) einen neuen Token an und gibt ihn einmal zurück.
-// Gespeichert wird nur sein SHA-256. Der alte gilt bis zum nächsten render.
+// Token creates a new token for a client (an agent from airlock.yaml) and returns it once. Only its SHA-256 is stored.
+// The old token works until the next render.
 func Token(airlock, hashes, client string) (string, error) {
 	user, err := readAirlock(airlock)
 	if err != nil {
@@ -85,10 +85,10 @@ func readHashes(name string) (map[string]string, error) {
 	return out, nil
 }
 
-// refsRE: ${NAME}, wie Airlock es ersetzt. Groß oder klein ist gleich, nur ein Variablenname muss es sein.
+// refsRE matches ${NAME} the way Airlock replaces it: any valid variable name, upper or lower case.
 var refsRE = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
-// Refs: die Namen aus secrets.env, die eine Konfiguration braucht. Zum Prüfen genügen Platzhalter dafür.
+// Refs returns the names from secrets.env that a configuration needs. Placeholders for them are enough for a check.
 func Refs(text []byte) []string {
 	seen := map[string]bool{}
 	for _, m := range refsRE.FindAllSubmatch(text, -1) {
@@ -102,7 +102,7 @@ func Refs(text []byte) []string {
 	return out
 }
 
-// own gibt eine Datei ihrem Besitzer. Nur nötig, wenn render als root für andere Container schreibt.
+// own gives a file to its owner. Only needed when render runs as root and writes for other containers.
 func own(name string, o Owner) error {
 	if !o.set() {
 		return nil
@@ -110,7 +110,7 @@ func own(name string, o Owner) error {
 	return os.Chown(name, o.UID, o.GID)
 }
 
-// claim: Ein Verzeichnis, das Docker als root angelegt hat, bekommt sein Dienst, nur für sich.
+// claim hands a directory that Docker created as root to the service that uses it, readable by nobody else.
 func claim(dir string, o Owner) error {
 	if !o.set() || dir == "" {
 		return nil

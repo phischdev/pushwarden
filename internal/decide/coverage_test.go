@@ -2,24 +2,32 @@ package decide
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/phischdev/pushwarden/internal/airlock"
 	"github.com/phischdev/pushwarden/internal/binding"
 )
 
-// slowCovered vergleicht jede mit jeder; die schnelle Zählung muss dasselbe ergeben.
+// coverageArgs maps arguments to a group; the same number means the same arguments. Ambiguous ones (0) equal nothing.
+var coverageArgs = map[string]int{
+	`{"a":1,"b":2}`: 1, `{"b":2,"a":1}`: 1, `{"a":1.0,"b":2}`: 2, `null`: 3,
+	`{"a":1,"a":1}`: 0, ``: 0, `{"a":"\ud800"}`: 0,
+}
+
+// slowCovered compares every pair; the fast count must give the same result.
 func slowCovered(reqs []airlock.Request, r airlock.Request, l Level) int {
 	if l == binding.Once {
 		return 0
 	}
-	n := 0
+	n, group := 0, coverageArgs[string(r.Args)]
 	for _, o := range reqs {
 		if o.ID == r.ID || o.Kind != "call" || o.AgentID != r.AgentID || o.Tool != r.Tool {
 			continue
 		}
-		if l == binding.Tool15m && !o.Escalated || l != binding.Tool15m && binding.SameArgs(o.Args, r.Args) {
+		if l == binding.Tool15m && !o.Escalated || l != binding.Tool15m && group != 0 && coverageArgs[string(o.Args)] == group {
 			n++
 		}
 	}
@@ -28,7 +36,7 @@ func slowCovered(reqs []airlock.Request, r airlock.Request, l Level) int {
 
 func TestCoverageMatchesSlowCount(t *testing.T) {
 	e := newEnv(t, all)
-	args := []string{`{"a":1,"b":2}`, `{"b":2,"a":1}`, `{"a":1.0,"b":2}`, `{"a":1,"a":1}`, ``, `null`, `{"a":"\ud800"}`}
+	args := slices.Collect(maps.Keys(coverageArgs))
 	kinds := []string{"call", "call", "call", "plan"}
 	var reqs []airlock.Request
 	for i := range 300 {
@@ -37,11 +45,11 @@ func TestCoverageMatchesSlowCount(t *testing.T) {
 		reqs = append(reqs, r)
 	}
 	c := e.d.Coverage(reqs)
-	// Auch für eine Anfrage, die nicht in der Liste steht.
-	for _, r := range append(reqs, request("fremd", "x", args[0])) {
+	// Also for a request that is not in the list.
+	for _, r := range append(reqs, request("foreign", "x", `{"a":1,"b":2}`)) {
 		for _, l := range []Level{binding.Once, binding.Session, binding.For15m, binding.Tool15m} {
 			if got, want := c.Covered(r, l), slowCovered(reqs, r, l); got != want {
-				t.Fatalf("%s %s: %d statt %d", r.ID, l, got, want)
+				t.Fatalf("%s %s: %d, want %d", r.ID, l, got, want)
 			}
 		}
 	}

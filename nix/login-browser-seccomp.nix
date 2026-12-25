@@ -1,5 +1,5 @@
-# Dockers Standardprofil plus die Aufrufe, mit denen Chromium seine eigene Sandbox baut (unprivilegierte Namensräume).
-# Ohne sie bliebe nur --no-sandbox: Eine Lücke im Renderer läge dann direkt neben dem Prozess, der Passwörter tippt.
+# Docker's default profile plus the calls with which Chromium builds its own sandbox (unprivileged namespaces).
+# Without them only --no-sandbox would be left: a hole in the renderer would sit right next to the process that types passwords.
 { pkgs }:
 let
   standard = pkgs.fetchurl {

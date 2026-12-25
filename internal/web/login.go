@@ -8,10 +8,10 @@ import (
 	"github.com/phischdev/pushwarden/internal/airlock"
 )
 
-// Logins: „agent-a wants to sign in to account.example.com“ statt eines Werkzeugaufrufs. Eintrag und Webseite behauptet
-// der Agent; browser-login vergleicht sie nach der Freigabe mit dem Passwortspeicher und bricht sonst ab.
+// Logins: “agent-a wants to sign in to account.example.com” instead of a tool call. The agent claims the entry and
+// the website; browser-login compares them with the vault after the approval and stops if they differ.
 
-// loginServer: So heißt der Dienst, der sich anmeldet (login/ in diesem Repo).
+// loginServer: the name of the service that signs in (login/ in this repo).
 const loginServer = "browser-login"
 
 const loginCheck = "Compared with your vault after you approve. If it doesn’t match, nothing is filled in."
@@ -30,13 +30,14 @@ func viewLogin(r airlock.Request) *loginView {
 	return &loginView{Title: short(r.AgentID, nameLimit) + " wants to sign in to " + loginName(l), Website: short(l.Website, textLimit), Check: loginCheck}
 }
 
-// loginOf: false auch bei überlangen Werten. Gekürzt sähe der Nutzer nicht alles, dann stehen sie als Argumente da.
+// loginOf also returns false for overlong values. Truncated, the user would not see everything, so they are shown
+// as arguments.
 func loginOf(r airlock.Request) (airlock.Login, bool) {
 	l, ok := airlock.LoginOf(r.Tool, r.Args)
 	return l, ok && len(l.Entry) <= nameLimit && len(l.Website) <= textLimit
 }
 
-// withLogin gibt einer nachgebildeten Anfrage den Login zurück, damit Regeln und Log dieselben Sätze nutzen.
+// withLogin gives a rebuilt request its login back, so rules and log use the same sentences.
 func withLogin(r airlock.Request, l airlock.Login) airlock.Request {
 	if l != (airlock.Login{}) {
 		r.Args, _ = json.Marshal(map[string]string{"entry": l.Entry, "website": l.Website})
@@ -44,8 +45,8 @@ func withLogin(r airlock.Request, l airlock.Login) airlock.Request {
 	return r
 }
 
-// loginName: der Rechnername aus der Webseite. Heißt der Eintrag anders, steht er dabei, denn zu einer Webseite kann es
-// mehrere geben.
+// loginName: the host name of the website. If the entry has another name, it is added, because a website can have
+// several.
 func loginName(l airlock.Login) string {
 	entry := short(l.Entry, nameLimit)
 	u, err := url.Parse(l.Website)
@@ -64,8 +65,8 @@ func loginPath(tool string, l airlock.Login) []crumbView {
 	return []crumbView{{Label: loginServer}, {Label: short(lastPart(tool), nameLimit)}, {Label: short(l.Entry, nameLimit)}}
 }
 
-// exactChoices: Freigeben lässt sich nur das letzte Glied, die breiteren nur sperren (decide.exactLevels). Gruppen und
-// alle Clients stehen zur Wahl, die Sitzung zuletzt, wenn der Agent eine schickt.
+// exactChoices: only the last step can be approved, the broader ones only blocked (decide.exactLevels). Groups and
+// all clients are offered, and the session last if the agent sends one.
 func exactChoices(r airlock.Request, ns []string) *rulesView {
 	rv := &rulesView{Who: []choiceView{{Key: "everyone", Label: "all clients"}},
 		OnlyBlock: "These calls are approved one at a time, so this can only be blocked.",
@@ -99,7 +100,7 @@ func exactChoices(r airlock.Request, ns []string) *rulesView {
 
 func groupLabel(name string) string { return "all " + short(name, nameLimit) + " clients" }
 
-// manyName: „group:agent-a“ oder „everyone“ aus einer Regel-Stufe, in Worten.
+// manyName: “group:agent-a” or “everyone” from a rule level, in words.
 func manyName(who string) (string, bool) {
 	if g, ok := strings.CutPrefix(who, "group:"); ok {
 		return groupLabel(g), true

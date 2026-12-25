@@ -2,7 +2,8 @@
 # Logins for agents in the Compose setup, from the outside: set up with ./warden login, the agent asks, you approve, the
 # agent's browser is logged in. Invented data and a test site only; runs in a throwaway project and removes it again.
 #
-# Needs docker and the image node:22-bookworm (openssl for the test certificate). Run it in a copy without warden.yaml.
+# Needs docker and the image node:22-bookworm (openssl for the test certificate). Run it in a fresh copy:
+# it refuses to start next to a configuration or secrets it did not make (own-files.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # The test site goes in with the login files only (WARDEN_LOGIN_FILES), it overrides some of their services
@@ -10,9 +11,8 @@ export COMPOSE_PROJECT_NAME=warden-e2e-login COMPOSE_FILE=compose.yaml:e2e/compo
 dcl() { COMPOSE_FILE=compose.yaml:e2e/compose.test.yaml:login.yaml:login.agents.yaml:e2e/login.test.yaml docker compose "$@"; }
 AGENT=e2e-agent AGENT_ADDRESS=10.233.1.10
 AGENT_DC=(docker compose -p warden-e2e-login-agent -f login/agent-example.yaml -f e2e/login-agent.test.yaml)
-for f in warden.yaml airlock.yaml login.env login.agents; do
-  [ ! -e "$f" ] || { echo "$f exists: run this in a fresh copy" >&2; exit 1; }
-done
+. e2e/own-files.sh
+refuse_existing
 FAILED=0
 pass() { echo "PASS  $1"; }
 fail() { echo "FAIL  $1"; FAILED=$((FAILED + 1)); }
@@ -22,7 +22,7 @@ cleanup() {
   AGENT=$AGENT AGENT_ADDRESS=$AGENT_ADDRESS "${AGENT_DC[@]}" down -v > /dev/null 2>&1 || true
   [ ! -f login.agents.yaml ] || dcl --profile setup down -v --remove-orphans > /dev/null 2>&1 || true
   docker compose --profile setup down -v --remove-orphans > /dev/null 2>&1 || true
-  rm -rf warden.yaml airlock.yaml .env secrets.env login.env login.agents login.agents.yaml e2e/login-data
+  remove_own_files
 }
 trap cleanup EXIT
 cp e2e/warden.login.test.yaml warden.yaml; cp e2e/airlock.login.test.yaml airlock.yaml
@@ -48,7 +48,7 @@ for n in LOGIN_TOKEN STORE_TOKEN; do grep -q "^$n=" secrets.env || fail "init pu
 grep -q LOGIN_SERVICE_TOKEN secrets.env && fail "init wrote a token for the agent browser-login; Warden issues it" || pass "no token of its own for the agent browser-login"
 lines=$(wc -l < secrets.env); ./warden login init 2> /dev/null
 [ "$lines" = "$(wc -l < secrets.env)" ] && pass "a second init changes nothing" || fail "a second init added tokens again"
-check "on refuses before airlock.yaml knows the login" "$(cp airlock.yaml .keep; sed -i '/browser-login/d' airlock.yaml; ./warden login on 2>&1 || true; mv .keep airlock.yaml)" "needs the parts"
+check "on refuses before airlock.yaml knows the login" "$(cp airlock.yaml .airlock.keep; sed -i '/browser-login/d' airlock.yaml; ./warden login on 2>&1 || true; mv .airlock.keep airlock.yaml)" "needs the parts"
 
 echo "== ./warden login entry"
 ./warden login entry add < e2e/login-data/item.json
@@ -77,9 +77,9 @@ pending() {
     [ -n "$o" ] && { echo "$o"; return; }; sleep .5
   done
 }
-agent_page() { bot "warden-login-$AGENT" -e "import('/bot/cdp.mjs').then(async m=>{const c=await m.verbinde('http://$AGENT_ADDRESS:9223');const s=await c.an((await c.seiten())[0].targetId);await c.ruf('Page.enable',{},s);await c.ruf('Page.navigate',{url:'$1'},s);await new Promise(r=>setTimeout(r,1000));console.log((await c.ruf('Runtime.evaluate',{expression:'location.href+\" \"+document.title',returnByValue:true},s)).result?.value);process.exit(0)})"; }
+agent_page() { bot "warden-login-$AGENT" -e "import('/bot/cdp.mjs').then(async m=>{const c=await m.connect('http://$AGENT_ADDRESS:9223');const s=await c.attach((await c.pages())[0].targetId);await c.send('Page.enable',{},s);await c.send('Page.navigate',{url:'$1'},s);await new Promise(r=>setTimeout(r,1000));console.log((await c.send('Runtime.evaluate',{expression:'location.href+\" \"+document.title',returnByValue:true},s)).result?.value);process.exit(0)})"; }
 
-for _ in $(seq 60); do tools=$(call liste '{}'); [[ "$tools" == *browser-login_elevated_login* ]] && break; sleep 1; done
+for _ in $(seq 60); do tools=$(call list '{}'); [[ "$tools" == *browser-login_elevated_login* ]] && break; sleep 1; done
 # Airlock names tools by service and level: browser-login_read_find runs, browser-login_elevated_login asks
 check "the agent sees find" "$tools" "browser-login_read_find"
 check "the agent sees login" "$tools" "browser-login_elevated_login"
@@ -110,6 +110,6 @@ echo "== ./warden login off"
 ./warden login off
 check "login containers are gone" "$(dcl ps --format '{{.Service}}' | tr '\n' ' ')" "gateway"
 [[ "$(dcl ps --format '{{.Service}}')" != *browser-login* ]] && pass "browser-login stopped" || fail "browser-login still runs"
-check "the gateway still answers" "$(call liste '{}')" "200"
+check "the gateway still answers" "$(call list '{}')" "200"
 
 echo "failed: $FAILED"; exit $((FAILED > 0))

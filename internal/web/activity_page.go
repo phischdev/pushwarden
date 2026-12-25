@@ -12,12 +12,12 @@ import (
 	"github.com/phischdev/pushwarden/internal/store"
 )
 
-// Seiten für den Reiter „Log“. Ein Aufruf besteht aus mehreren Zeilen im Audit-Log und gehört auf die Seite, auf
-// der seine erste Zeile liegt. Geschnitten wird nur, wo keine zusammengefasste Folge hindurchläuft. So fehlt nichts,
-// nichts steht doppelt da, und jede Seite lässt sich allein aus ihrem Cursor berechnen.
+// Pages for the Log tab. A call consists of several rows in the audit log and belongs to the page that holds its
+// first row. Pages are cut only where no folded run crosses. So nothing is missing or shown twice, and every page
+// can be computed from its cursor alone.
 
-// cursor: Grenze zwischen zwei Seiten, jeweils ausschließlich. ID gilt für Aufrufe (erste Zeile im Audit-Log), At in
-// Millisekunden für Ereignisse aus Wardens eigenem Protokoll, die keine solche ID haben.
+// cursor: border between two pages, exclusive. ID is for calls (first row in the audit log), At in milliseconds
+// for events from Warden's own log, which have no such ID.
 type cursor struct{ ID, At int64 }
 
 var newest = cursor{airlock.AuditNewest, math.MaxInt64}
@@ -36,32 +36,32 @@ func parseCursor(s string) (cursor, bool) {
 	return cursor{id, at}, ok && err1 == nil && err2 == nil && id >= 0 && id <= airlock.AuditNewest && at >= 0
 }
 
-// pager: wie viel eine Seite zeigt und wie viel sie dafür höchstens liest.
+// pager: how much a page shows and how much it may read for that.
 type pager struct {
-	items  int // so viele Einträge soll eine Seite mindestens haben
-	chunk  int // so viele Zeilen liest der erste Schritt, jeder weitere das Doppelte
-	budget int // nach so vielen Zeilen ist Schluss, auch wenn die Seite leer bleibt
+	items  int // a page should have at least this many entries
+	chunk  int // rows read in the first step; every further step reads twice as many
+	budget int // stop after this many rows, even if the page stays empty
 }
 
 var defaultPager = pager{items: 50, chunk: 200, budget: 4000}
 
-// activityPage: die Antwort an die Seite.
 type activityPage struct {
 	Items []activityView `json:"items"`
-	// Next: damit geht es weiter; leer, wenn das Log zu Ende ist. Since: bis dahin wurde gelesen.
+	// Next: continue from here; empty at the end of the log. Since: the log was read back to this time.
 	Next  string     `json:"next,omitempty"`
 	Since *time.Time `json:"since,omitempty"`
-	More  int        `json:"more,omitempty"` // nur bei einer aufgeklappten Folge: so viele Aufrufe fehlen in der Liste
+	More  int        `json:"more,omitempty"` // only for an unfolded run: how many calls are missing from the list
 }
 
-// auditLog sammelt Zeilen, ohne eine doppelt zu halten.
+// auditLog collects rows without keeping any twice.
 type auditLog struct {
 	src    ActivitySource
 	rows   []airlock.AuditRow
 	seen   map[int64]bool
-	asked  map[string]bool // RequestIDs, deren Zeilen schon vollständig geholt sind
-	covers map[string]bool // Logins, zu denen schon geholt ist, was sie gedeckt haben
-	caused map[string]bool // Aufrufe, zu denen schon geholt ist, was sie ausgelöst haben
+	asked  map[string]bool // RequestIDs whose rows are already complete
+	covers map[string]bool // logins whose covered calls were already fetched
+	caused map[string]bool // calls whose follow-up calls were already fetched
+	sought map[string]bool // causes that were already looked up
 	lowest airlock.AuditRow
 	end    bool
 }
@@ -88,8 +88,8 @@ func (l *auditLog) read(ctx context.Context, before int64, n int) error {
 	return nil
 }
 
-// complete holt Zeilen nach, die außerhalb des gelesenen Stücks liegen: den Anfang eines Aufrufs und, wenn nicht
-// von ganz oben gelesen wurde, das Ende. Eine Anfrage darf einen Tag lang warten, dazwischen können tausende Zeilen liegen.
+// complete fetches rows outside the part read so far: the start of a call and, unless reading began at the very
+// top, its end. A request may wait for a day, with thousands of rows in between.
 func (l *auditLog) complete(ctx context.Context, fromTop bool) error {
 	var ids []string
 	for _, c := range groupCalls(l.rows) {
@@ -111,16 +111,15 @@ func (l *auditLog) complete(ctx context.Context, fromTop bool) error {
 	return err
 }
 
-// page liest so lange weiter zurück, bis die Seite voll ist und sauber endet, das Log aufhört oder das Budget
-// verbraucht ist.
+// page keeps reading back until the page is full and ends cleanly, the log ends, or the budget is used up.
 func (p pager) page(ctx context.Context, src ActivitySource, q activityQuery, decisions []store.LogEntry, names map[string]string) (activityPage, error) {
 	cur, top := q.Before, q.Before == newest
 	events := eventsBefore(buildEvents(decisions, names), cur, q)
 	if q.Kind == kindEvent {
-		// Steht alles in Wardens eigenem Protokoll, Airlock wird dafür nicht gebraucht.
+		// Events are all in Warden's own log, so Airlock is not needed.
 		return p.eventPage(events, cur), nil
 	}
-	l := &auditLog{src: src, seen: map[int64]bool{}, asked: map[string]bool{}, covers: map[string]bool{}, caused: map[string]bool{}}
+	l := &auditLog{src: src, seen: map[int64]bool{}, asked: map[string]bool{}, covers: map[string]bool{}, caused: map[string]bool{}, sought: map[string]bool{}}
 	before, n, read := cur.ID, p.chunk, 0
 	want := p.items
 	if q.Burst != "" {
@@ -181,12 +180,12 @@ func finishPage(c cut, at int, low airlock.AuditRow, cur cursor, events []activi
 	return out
 }
 
-// eventsBefore: was an Ereignissen unter der Grenze liegt und zur Frage passt, neueste zuerst.
+// eventsBefore: the events below the border that match the query, newest first.
 func eventsBefore(events []activityView, cur cursor, q activityQuery) []activityView {
 	return slices.DeleteFunc(events, func(v activityView) bool { return v.At.UnixMilli() >= cur.At || !q.match(v) })
 }
 
-// eventPage: Ereignisse derselben Millisekunde bleiben zusammen, sonst verlöre der Cursor eines davon.
+// eventPage: events of the same millisecond stay together, or the cursor would lose one of them.
 func (p pager) eventPage(events []activityView, cur cursor) activityPage {
 	n := min(p.items, len(events))
 	for n > 0 && n < len(events) && events[n].At.Equal(events[n-1].At) {

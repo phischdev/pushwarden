@@ -19,10 +19,10 @@ func TestHarmlessRejectsGlobsAndLogin(t *testing.T) {
 	for _, s := range []string{
 		"fire/*", "fire/key\n*\n", "fire/key?", "fire/[ab]", "fire/{a,b}",
 		"login/github", "  login/x", "Login/x", "login/",
-		"fire/key # Kommentar dahinter", "a b", "fire/\u200bkey", "\ufefffire/key",
+		"fire/key # comment after it", "a b", "fire/\u200bkey", "\ufefffire/key",
 	} {
 		if _, err := LoadConfig("", harmlessFile(t, s)); err == nil {
-			t.Errorf("%q: Start muss abbrechen", s)
+			t.Errorf("%q: the start must fail", s)
 		}
 	}
 }
@@ -30,24 +30,24 @@ func TestHarmlessRejectsGlobsAndLogin(t *testing.T) {
 func TestLoadConfig(t *testing.T) {
 	c, err := LoadConfig("", "")
 	if err != nil || c.CallGrants || len(c.Harmless) != 0 {
-		t.Errorf("Standard: %+v %v", c, err)
+		t.Errorf("default: %+v %v", c, err)
 	}
-	c, err = LoadConfig("true", harmlessFile(t, "# Fernbedienung\n\n fire/key \r\nfire/tap\n  # Ende"))
+	c, err = LoadConfig("true", harmlessFile(t, "# remote control\n\n fire/key \r\nfire/tap\n  # end"))
 	if err != nil || !c.CallGrants || len(c.Harmless) != 2 || !c.harmless("fire/key") || !c.harmless("fire/tap") {
 		t.Errorf("%+v %v", c, err)
 	}
 	if c, err := LoadConfig("false", ""); err != nil || c.CallGrants {
 		t.Error("false", err)
 	}
-	for _, s := range []string{"1", "TRUE", "ja", " true"} {
+	for _, s := range []string{"1", "TRUE", "yes", " true"} {
 		if _, err := LoadConfig(s, ""); err == nil {
-			t.Errorf("%q muss abbrechen", s)
+			t.Errorf("%q must fail", s)
 		}
 	}
-	if _, err := LoadConfig("", filepath.Join(t.TempDir(), "fehlt")); err == nil {
-		t.Error("gesetzte, aber fehlende Datei muss abbrechen")
+	if _, err := LoadConfig("", filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Error("a file that is set but missing must fail")
 	}
 	if (Config{Harmless: map[string]struct{}{"login/x": {}}}).harmless("login/x") {
-		t.Error("login/ ist nie harmlos, auch nicht an LoadConfig vorbei")
+		t.Error("login/ is never harmless, not even without LoadConfig")
 	}
 }

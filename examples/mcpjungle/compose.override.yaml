@@ -1,28 +1,35 @@
-# MCPJungle in front of all your MCP servers. Docker Compose reads this file automatically when it sits next to
-# compose.yaml. Register servers with MCPJungle's CLI against http://127.0.0.1:8080 (see its README); PushWarden
-# only talks to MCPJungle. Change the database password before you use this for real.
+# MCPJungle in front of all your MCP servers. ./warden uses this file automatically when it lies next to compose.yaml.
+#
+# Register servers inside the container:
+#   docker compose exec mcpjungle /mcpjungle register --name context7 --url https://mcp.context7.com/mcp
+#
+# No port is published, on purpose: MCPJungle asks for no login in this mode, so an agent on this machine could call
+# every server directly, past PushWarden.
+#
+# Images by digest (2026-12-25). To update: change tag and digest together.
 services:
   mcpjungle-db:
-    image: postgres:17
+    image: postgres:17.12@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
     restart: unless-stopped
+    # Only MCPJungle is in this network with it; the password protects nothing beyond that.
     environment: { POSTGRES_USER: mcpjungle, POSTGRES_PASSWORD: mcpjungle, POSTGRES_DB: mcpjungle }
     volumes: ["mcpjungle-db:/var/lib/postgresql/data"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U mcpjungle"]
       interval: 10s
       retries: 5
-    networks: [jungle]
+    networks: [jungle-db]
   mcpjungle:
-    image: ghcr.io/mcpjungle/mcpjungle:latest-stdio
+    image: ghcr.io/mcpjungle/mcpjungle:0.4.7-stdio@sha256:4eae32ecba23e2970413a320ae1f0457f9f7dac1ee39c2b3f34f48753e918e33
     restart: unless-stopped
     environment:
       DATABASE_URL: postgres://mcpjungle:mcpjungle@mcpjungle-db:5432/mcpjungle
       SERVER_MODE: development
-    ports: ["127.0.0.1:8080:8080"]
     depends_on: { mcpjungle-db: { condition: service_healthy } }
-    # "inside" is PushWarden's network without internet; "jungle" lets MCPJungle reach its database and the internet.
-    networks: [inside, jungle]
+    # inside: PushWarden's network without internet. jungle: the way to MCP servers on the internet.
+    networks: [inside, jungle, jungle-db]
 volumes:
   mcpjungle-db: {}
 networks:
   jungle: {}
+  jungle-db: { internal: true }

@@ -11,12 +11,11 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 )
 
-// ErrLastPasskey: Ohne Passkey käme der Nutzer nur noch über den Server wieder hinein.
-var ErrLastPasskey = errors.New("store: letzter Passkey")
+// ErrLastPasskey: without a passkey the user could only get back in through the server.
+var ErrLastPasskey = errors.New("store: last passkey")
 
-// Sitzungstoken, Einmal-Codes und Zeremonie-Cookies stehen nur als SHA-256 in der Datenbank.
-// auth_ceremonies ist von ceremonies getrennt, weil das Notfall-Aus jene leert und sperrt,
-// die Anmeldung aber gerade dann gebraucht wird.
+// Session tokens, one-time codes and ceremony cookies are stored only as SHA-256. auth_ceremonies is separate
+// from ceremonies because the emergency stop empties and locks that table, and signing in is needed just then.
 const migrationAuth = `
 CREATE TABLE sessions (
 	id         TEXT PRIMARY KEY,
@@ -41,8 +40,8 @@ CREATE TABLE auth_ceremonies (
 CREATE INDEX auth_ceremonies_expires ON auth_ceremonies (expires_at);
 `
 
-// migrationLogin: Login-Zeremonien stehen nur noch versiegelt im Cookie, sonst könnte jeder im Netz
-// die Datenbank beschäftigen. Gemerkt wird allein die Challenge eines gelungenen Logins.
+// migrationLogin: sign-in ceremonies now live only sealed in the cookie, otherwise anyone on the network could
+// keep the database busy. Only the challenge of a successful sign-in is remembered.
 const migrationLogin = `
 DELETE FROM auth_ceremonies;
 ALTER TABLE auth_ceremonies DROP COLUMN kind;
@@ -53,13 +52,13 @@ CREATE TABLE used_challenges (
 `
 
 const (
-	// usedEvery spart einen Schreibvorgang je Seitenaufruf.
+	// usedEvery saves one write per page view.
 	usedEvery = 5 * time.Minute
-	// Länger als jede Zeremonie gilt.
+	// Longer than any ceremony is valid.
 	challengeMemory = 10 * time.Minute
 )
 
-// AuthCeremony ist eine laufende Registrierung.
+// AuthCeremony is a running registration.
 type AuthCeremony struct {
 	Name      string
 	Session   webauthn.SessionData
@@ -69,7 +68,7 @@ type AuthCeremony struct {
 type Session struct {
 	ID, Name                     string
 	CreatedAt, UsedAt, ExpiresAt time.Time
-	// HasPush füllt nur Sessions.
+	// Only Sessions sets HasPush.
 	HasPush bool
 }
 
@@ -77,7 +76,7 @@ type Passkey struct {
 	ID        []byte
 	Name      string
 	CreatedAt time.Time
-	UsedAt    time.Time // Nullzeit: nie
+	UsedAt    time.Time // zero: never
 }
 
 func (s *Store) AddCode(ctx context.Context, hash [32]byte, now, expires time.Time) error {
@@ -88,10 +87,10 @@ func (s *Store) AddCode(ctx context.Context, hash [32]byte, now, expires time.Ti
 	return err
 }
 
-// StartRegistration verbraucht den Code und legt im selben Schritt die Zeremonie an.
-// ErrNotFound: Code unbekannt, verbraucht oder abgelaufen.
+// StartRegistration uses up the code and creates the ceremony in the same step. ErrNotFound: code unknown, used
+// up or expired.
 func (s *Store) StartRegistration(ctx context.Context, code, token [32]byte, c AuthCeremony, now time.Time) error {
-	// Erst nur lesen: Falsche Codes kann jeder schicken, sie sollen keine Schreibsperre holen.
+	// Only read at first: anyone can send wrong codes, and they should not take a write lock.
 	if err := s.exists(ctx, `SELECT 1 FROM codes WHERE hash = ? AND expires_at > ?`, code[:], now.UnixMilli()); err != nil {
 		return err
 	}
@@ -140,7 +139,7 @@ func putAuthCeremony(ctx context.Context, tx *sql.Tx, token [32]byte, c AuthCere
 	return err
 }
 
-// TakeAuthCeremony liefert und löscht in einem Schritt. ErrNotFound auch bei abgelaufenen.
+// TakeAuthCeremony returns and deletes in one step. ErrNotFound also for expired ones.
 func (s *Store) TakeAuthCeremony(ctx context.Context, token [32]byte, now time.Time) (AuthCeremony, error) {
 	if err := s.exists(ctx, `SELECT 1 FROM auth_ceremonies WHERE token_hash = ?`, token[:]); err != nil {
 		return AuthCeremony{}, err
@@ -157,16 +156,16 @@ func (s *Store) TakeAuthCeremony(ctx context.Context, token [32]byte, now time.T
 		return AuthCeremony{}, fmt.Errorf("store: %w", err)
 	}
 	if err := json.Unmarshal(raw, &c.Session); err != nil {
-		return AuthCeremony{}, fmt.Errorf("store: Zeremonie beschädigt: %w", err)
+		return AuthCeremony{}, fmt.Errorf("store: ceremony is damaged: %w", err)
 	}
 	c.ExpiresAt = time.UnixMilli(exp)
 	return c, nil
 }
 
-// StartSession schreibt den geprüften Passkey zurück und legt die Sitzung an, beides oder nichts.
-// old ist der Stand vor der Prüfung: Hat inzwischen eine andere Prüfung den Zähler bewegt oder
-// wurde der Passkey entfernt, gibt es keine Sitzung (ErrNotFound). replace beendet die bisherige
-// Sitzung desselben Browsers. challenge ist der Hash der beantworteten Challenge und gilt nur einmal.
+// StartSession writes back the checked passkey and creates the session, both or neither. old is the state
+// before the check: if another check has moved the counter since, or the passkey was removed, there is no
+// session (ErrNotFound). replace ends the browser's previous session. challenge is the hash of the answered
+// challenge and counts only once.
 func (s *Store) StartSession(ctx context.Context, old, cred webauthn.Credential, sess Session, token, challenge [32]byte, replace string, now time.Time) error {
 	raw, err := json.Marshal(cred)
 	if err != nil {
@@ -194,7 +193,7 @@ func (s *Store) StartSession(ctx context.Context, old, cred webauthn.Credential,
 		}
 		var cur webauthn.Credential
 		if err := json.Unmarshal(stored, &cur); err != nil {
-			return fmt.Errorf("store: Passkey nicht lesbar: %w", err)
+			return fmt.Errorf("store: passkey not readable: %w", err)
 		}
 		if cur.Authenticator.SignCount != old.Authenticator.SignCount {
 			return ErrNotFound
@@ -211,7 +210,7 @@ func (s *Store) StartSession(ctx context.Context, old, cred webauthn.Credential,
 	})
 }
 
-// SessionByToken liefert nur gültige Sitzungen, sonst ErrNotFound.
+// SessionByToken returns only valid sessions, otherwise ErrNotFound.
 func (s *Store) SessionByToken(ctx context.Context, token [32]byte, now time.Time) (Session, error) {
 	var x Session
 	var created, used, exp int64
@@ -254,7 +253,7 @@ func (s *Store) Sessions(ctx context.Context, now time.Time) ([]Session, error) 
 	return out, rows.Err()
 }
 
-// EndSession entfernt über den Trigger auch die Push-Anmeldung.
+// EndSession also removes the push subscription, through the trigger.
 func (s *Store) EndSession(ctx context.Context, id string) error {
 	n, err := s.exec(ctx, `DELETE FROM sessions WHERE id = ?`, id)
 	if err == nil && n != 1 {
@@ -286,7 +285,7 @@ func (s *Store) Passkeys(ctx context.Context) ([]Passkey, error) {
 	return out, rows.Err()
 }
 
-// RemovePasskey beendet auch alle damit geöffneten Sitzungen außer keep und nennt deren IDs.
+// RemovePasskey also ends all sessions opened with it except keep, and returns their IDs.
 func (s *Store) RemovePasskey(ctx context.Context, id []byte, keep string) ([]string, error) {
 	var ended []string
 	err := s.tx(ctx, func(tx *sql.Tx) error {

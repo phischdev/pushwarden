@@ -29,7 +29,7 @@ func (c *clientsAirlock) LastCall(_ context.Context, agent string) (time.Time, e
 	return time.Time{}, nil
 }
 
-// manyClients: so viele wie nach dem Umzug der Agent A-Profile.
+// manyClients: a realistic number of clients, most of them in one group.
 func manyClients(t *testing.T) airlock.Policy {
 	t.Helper()
 	agents := []string{"codex-server", "claude-laptop", "agent-a", "agent-a-inbox", "agent-ab", "test"}
@@ -76,7 +76,7 @@ func TestClients(t *testing.T) {
 	for _, n := range nodes {
 		top = append(top, n.Label)
 	}
-	// Kein Testagent; „agent-ab“ fängt wie die Gruppe an, gehört aber nicht dazu.
+	// No test client; “agent-ab” starts like the group but is not part of it.
 	if g := strings.Join(top, " "); g != "agent-a agent-ab claude-laptop codex-server" {
 		t.Fatalf("%s", g)
 	}
@@ -91,7 +91,7 @@ func TestClients(t *testing.T) {
 	if c := group.Children[0]; c.Label != "agent-a" || c.Detail.Active != nil || c.Detail.Services[0].Has != 1 || len(c.Detail.Services[0].Groups) != 1 || c.Detail.Services[0].Groups[0].Label != "read" {
 		t.Errorf("%+v %+v", c, c.Detail)
 	}
-	// Ausdrücklich Verbotenes hat der Client nicht.
+	// The client does not have what is explicitly forbidden.
 	if c := nodes[3]; len(c.Detail.Services) != 1 || c.Detail.Services[0].Label != "tv" {
 		t.Errorf("%+v", c.Detail.Services)
 	}
@@ -99,7 +99,7 @@ func TestClients(t *testing.T) {
 		t.Errorf("%+v", f)
 	}
 	if len(al.asked) != 20 {
-		t.Errorf("%d Nachfragen", len(al.asked))
+		t.Errorf("%d lookups", len(al.asked))
 	}
 	for _, word := range []string{"token", "secret", "bearer"} {
 		if strings.Contains(strings.ToLower(raw), word) {
@@ -109,6 +109,25 @@ func TestClients(t *testing.T) {
 	for _, m := range []string{"POST", "PUT", "PATCH", "DELETE"} {
 		if w := s.b.do(m, "/api/clients", []byte("{}")); w.Code != 405 {
 			t.Errorf("%s: %d", m, w.Code)
+		}
+	}
+}
+
+// Long names are truncated for display; two clients that then look the same must not get each other's fixed rules.
+func TestFixedRulesBelongToTheClientNotToItsLabel(t *testing.T) {
+	s := newSite(t, decide.Config{Rules: true})
+	long := strings.Repeat("x", nameLimit)
+	p := treeOf(t, []string{long + "1", long + "2"}, nil, nil,
+		tt{path: "tv/a:tap", agents: map[string]string{long + "1": "allow", long + "2": "ask"}},
+		tt{path: "tv/a:key", agents: map[string]string{long + "1": "ask", long + "2": "none"}})
+	s.app.cfg.Airlock = &clientsAirlock{fakeAirlock: s.al, policy: p, asked: make(chan string, 10)}
+	nodes := *parse[[]clientNode](t, s.b.want(200, "GET", "/api/clients", ""))
+	if len(nodes) != 2 || nodes[0].Label != nodes[1].Label {
+		t.Fatalf("%+v", nodes)
+	}
+	for _, n := range nodes {
+		if want := strings.HasSuffix(n.Key, "1"); (len(n.Detail.Fixed) == 1) != want {
+			t.Errorf("%s: %+v", n.Key[len(n.Key)-1:], n.Detail.Fixed)
 		}
 	}
 }

@@ -9,14 +9,14 @@ import (
 	"rsc.io/qr"
 )
 
-// passkeyCode: Einmal-Code für einen weiteren Passkey. Im Link steht der Code hinter #, dieser Teil geht
-// nie an einen Server und landet in keinem Zugriffsprotokoll.
+// passkeyCode: one-time code for another passkey. In the link the code comes after #; that part is never sent to a
+// server and appears in no access log.
 type passkeyCode struct {
 	Code    string    `json:"code"`
 	Link    string    `json:"link"`
 	Expires time.Time `json:"expires"`
-	// QR: der Link als QR-Code, je Zeile eine Zeichenkette aus 0 und 1. Die Seite zeichnet ihn selbst,
-	// weil die CSP keine data:-Bilder erlaubt.
+	// QR: the link as a QR code, one string of 0 and 1 per row. The page draws it itself, because the CSP allows
+	// no data: images.
 	QR []string `json:"qr"`
 }
 

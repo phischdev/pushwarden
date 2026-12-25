@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -13,9 +11,9 @@ import (
 	"time"
 )
 
-// AuditRow: eine Zeile aus Airlocks Audit-Log. Airlock schreibt je Aufruf mehrere Zeilen
-// (received, dispatched, success …), verbunden über RequestID. Auch Aufrufe, die ohne Frage
-// durchgehen, stehen dort; darum kommt der Log-Reiter in Warden von hier.
+// AuditRow is one line of Airlock's audit log. Airlock writes several lines per call (received, dispatched,
+// success …), joined by RequestID. Calls that pass without a question are there too, which is why Warden's log
+// page reads from here.
 type AuditRow struct {
 	ID         int64
 	At         time.Time
@@ -24,25 +22,25 @@ type AuditRow struct {
 	Result     string
 	RequestID  string
 	DurationMS int64
-	// Reason: _airlock.reason aus den Argumenten, sonst leer.
+	// Reason: _airlock.reason from the arguments, otherwise empty.
 	Reason string
-	// Args: die Argumente, wie Airlock sie protokolliert (geschwärzt, was Airlock schwärzt). Leer, wenn keine oder
-	// kein gültiges JSON.
+	// Args: the arguments as Airlock logs them, with its redactions. Empty if there are none or they are not
+	// valid JSON.
 	Args json.RawMessage
-	// Approval: ID der Freigabe-Anfrage (Zeile hitl_pending). Unter ihr hat Warden die Entscheidung des Nutzers gespeichert.
+	// Approval: ID of the approval request (line hitl_pending). Warden stores the user's decision under it.
 	Approval string
-	// Login: bei einem Login, welcher. Andere Argumente verlassen den Client nicht.
+	// Login: which login, if this is one.
 	Login Login
-	// CoveredBy: RequestID des Logins, dessen Beleg diesen Aufruf gedeckt hat. Von Airlock geprüft.
+	// CoveredBy: RequestID of the login whose receipt covered this call. Checked by Airlock.
 	CoveredBy string
-	// Path: das Werkzeug zum Anzeigen (siehe Request.Path), sonst leer.
+	// Path: the tool for display (see Request.Path), otherwise empty.
 	Path string
-	// CausedBy: RequestID des Aufrufs, der diesen ausgelöst hat (Aufrufkette, von Airlock geprüft). TraceID: gleich für
-	// die ganze Kette. Beide geben keine Rechte, sie ordnen nur die Anzeige.
+	// CausedBy: RequestID of the call that started this one (call chain, checked by Airlock). TraceID: the same
+	// for the whole chain. Neither grants any rights; they only order the display.
 	CausedBy, TraceID string
 }
 
-// Display: der Pfad, sonst der Rohname.
+// Display returns the path, or the raw name if there is none.
 func (r AuditRow) Display() string {
 	if r.Path != "" {
 		return r.Path
@@ -50,43 +48,43 @@ func (r AuditRow) Display() string {
 	return r.Tool
 }
 
-// maxAuditBody begrenzt den Speicher: Der Container hat nur 128 MB.
+// maxAuditBody limits memory: the container has only 128 MB.
 const maxAuditBody = 4 << 20
 
-// AuditNewest als Grenze heißt: von ganz oben. Größer wird eine Zahl in Airlock (JavaScript) nicht genau.
+// AuditNewest as the limit means: from the very top. Larger numbers are not exact in Airlock (JavaScript).
 const AuditNewest = 1<<53 - 1
 
-// auditCalls: so viele RequestIDs nimmt Airlock auf einmal.
+// auditCalls is how many RequestIDs Airlock accepts at once.
 const auditCalls = 200
 
-// AuditPage liest höchstens limit Zeilen mit kleinerer ID als before, neueste zuerst. end heißt: Davor kommt nichts
-// mehr. Sind die Zeilen zusammen zu groß (lange Argumente), liest es weniger auf einmal, statt ganz auszufallen.
+// AuditPage reads at most limit lines with an ID smaller than before, newest first. end means: nothing comes before
+// them. If the lines are too large together (long arguments), it reads fewer at once instead of failing.
 func (c *Client) AuditPage(ctx context.Context, before int64, limit int) (rows []AuditRow, end bool, err error) {
 	for {
-		rows, err = c.audit(ctx, url.Values{"before": {strconv.FormatInt(before, 10)}, "limit": {strconv.Itoa(limit)}})
-		if !errors.Is(err, errTooLarge) || limit <= 10 {
+		rows, err = c.audit(ctx, url.Values{"before": {strconv.FormatInt(before, 10)}, "limit": {strconv.Itoa(limit)}}, limit <= 1)
+		if !errors.Is(err, errTooLarge) || limit <= 1 {
 			return rows, err == nil && len(rows) < limit, err
 		}
 		limit /= 2
 	}
 }
 
-// LastCall: wann der Client sich zuletzt gemeldet hat. Null, wenn im Log nichts von ihm steht.
+// LastCall returns when the client last called. Zero if the log has nothing from it.
 func (c *Client) LastCall(ctx context.Context, agent string) (time.Time, error) {
-	rows, err := c.audit(ctx, url.Values{"agent": {agent}, "before": {strconv.FormatInt(AuditNewest, 10)}, "limit": {"1"}})
+	rows, err := c.audit(ctx, url.Values{"agent": {agent}, "before": {strconv.FormatInt(AuditNewest, 10)}, "limit": {"1"}}, true)
 	if err != nil || len(rows) == 0 {
 		return time.Time{}, err
 	}
 	return rows[0].At.UTC(), nil
 }
 
-// AuditCalls liest alle Zeilen dieser Aufrufe, wo auch immer sie im Log stehen.
+// AuditCalls reads all lines of these calls, wherever they are in the log.
 func (c *Client) AuditCalls(ctx context.Context, ids []string) ([]AuditRow, error) {
 	return c.auditBy(ctx, "request_id", ids)
 }
 
-// AuditCaused liest die Zeilen der Aufrufe, die diese ausgelöst haben (eine Stufe). Ohne den Patch call-chain nichts:
-// Airlock überginge den Filter und schickte das ganze Log.
+// AuditCaused reads the lines of the calls that these calls started (one step). Without the call-chain patch it
+// returns nothing: Airlock would ignore the filter and send the whole log.
 func (c *Client) AuditCaused(ctx context.Context, ids []string) ([]AuditRow, error) {
 	if !c.chains.Load() {
 		return nil, nil
@@ -94,8 +92,8 @@ func (c *Client) AuditCaused(ctx context.Context, ids []string) ([]AuditRow, err
 	return c.auditBy(ctx, "caused_by", ids)
 }
 
-// AuditCovered liest die Zeilen, die von diesen Logins gedeckt waren. Ein Airlock ohne den Beleg-Patch überginge den
-// Filter und schickte das ganze Log; dort fehlt das Feld in den Zeilen, dann fragt Warden nicht.
+// AuditCovered reads the lines these logins covered. An Airlock without the receipt patch would ignore the
+// filter and send the whole log. Its lines lack the field, so Warden does not ask.
 func (c *Client) AuditCovered(ctx context.Context, ids []string) ([]AuditRow, error) {
 	if !c.receipts.Load() {
 		return nil, nil
@@ -106,7 +104,7 @@ func (c *Client) AuditCovered(ctx context.Context, ids []string) ([]AuditRow, er
 func (c *Client) auditBy(ctx context.Context, field string, ids []string) ([]AuditRow, error) {
 	var out []AuditRow
 	for part := range slices.Chunk(ids, auditCalls) {
-		rows, err := c.audit(ctx, url.Values{field: {strings.Join(part, ",")}, "limit": {"10000"}})
+		rows, err := c.audit(ctx, url.Values{field: {strings.Join(part, ",")}, "limit": {"10000"}}, len(part) == 1)
 		if errors.Is(err, errTooLarge) && len(part) > 1 {
 			half := len(part) / 2
 			if rows, err = c.auditBy(ctx, field, part[:half]); err == nil {
@@ -123,13 +121,12 @@ func (c *Client) auditBy(ctx context.Context, field string, ids []string) ([]Aud
 	return out, nil
 }
 
-func (c *Client) audit(ctx context.Context, q url.Values) ([]AuditRow, error) {
-	status, data, err := c.do(ctx, http.MethodGet, "/audit?"+q.Encode(), nil, maxAuditBody)
-	if err != nil {
-		return nil, err
-	}
-	if err := c.check(status, data, false); err != nil {
-		return nil, err
+// audit: smallest means that the caller cannot ask for less. Then the answer may be as large as any other, otherwise
+// one call with very long arguments would block the log for good.
+func (c *Client) audit(ctx context.Context, q url.Values, smallest bool) ([]AuditRow, error) {
+	limit := int64(maxAuditBody)
+	if smallest {
+		limit = max(limit, maxBody)
 	}
 	var rows []struct {
 		ID         int64           `json:"id"`
@@ -141,12 +138,12 @@ func (c *Client) audit(ctx context.Context, q url.Values) ([]AuditRow, error) {
 		DurationMS *int64          `json:"duration_ms"`
 		RequestID  string          `json:"request_id"`
 		HitlCode   string          `json:"hitl_code"`
-		CoveredBy  json.RawMessage `json:"covered_by"` // fehlt ohne den Beleg-Patch, sonst Text oder null
-		CausedBy   json.RawMessage `json:"caused_by"`  // fehlt ohne den Patch call-chain, sonst Text oder null
+		CoveredBy  json.RawMessage `json:"covered_by"` // missing without the receipt patch, otherwise text or null
+		CausedBy   json.RawMessage `json:"caused_by"`  // missing without the call-chain patch, otherwise text or null
 		TraceID    json.RawMessage `json:"trace_id"`
 	}
-	if err := json.Unmarshal(data, &rows); err != nil {
-		return nil, fmt.Errorf("%w: Antwort nicht lesbar", ErrUnavailable)
+	if err := c.getJSON(ctx, "/audit?"+q.Encode(), limit, &rows); err != nil {
+		return nil, err
 	}
 	p, _ := c.cachedPolicy(ctx)
 	out := make([]AuditRow, 0, len(rows))
@@ -177,7 +174,7 @@ func (c *Client) audit(ctx context.Context, q url.Values) ([]AuditRow, error) {
 	return out, nil
 }
 
-// Airlock schreibt Millisekunden (2026-12-16T02:13:16.379Z); RFC3339Nano liest beides.
+// Airlock writes milliseconds (2026-12-16T02:13:16.379Z); RFC3339Nano reads both.
 func parseAuditTime(s string) time.Time {
 	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {

@@ -2,7 +2,7 @@
 # Every entry once, from the agent's call to the session in its browser
 . "$(dirname "$0")/lib.sh"; fresh; : "${APPROVE:=900}"; approver $APPROVE & 
 # Runs a line of script in the agent's browser at an address
-agent_js() { bot -e "import('/bot/cdp.mjs').then(async m=>{const c=await m.verbinde('http://10.231.2.10:9223');const s=await c.an((await c.seiten())[0].targetId);await c.ruf('Page.enable',{},s);await c.ruf('Page.navigate',{url:'$1'},s);await new Promise(r=>setTimeout(r,700));console.log((await c.ruf('Runtime.evaluate',{expression:\`$2\`,returnByValue:true},s)).result?.value);process.exit(0)})"; }
+agent_js() { bot -e "import('/bot/cdp.mjs').then(async m=>{const c=await m.connect('http://10.231.2.10:9223');const s=await c.attach((await c.pages())[0].targetId);await c.send('Page.enable',{},s);await c.send('Page.navigate',{url:'$1'},s);await new Promise(r=>setTimeout(r,700));console.log((await c.send('Runtime.evaluate',{expression:\`$2\`,returnByValue:true},s)).result?.value);process.exit(0)})"; }
 # The agent's own data on another site has to survive every login
 agent_js https://app.shop.test/ping "localStorage.setItem('mine','kept')" >/dev/null
 while read -r entry want page; do
@@ -36,7 +36,7 @@ idb session_not_transferable -
 sso needs_human_sso -
 injection wrong_credentials -
 double entry_unavailable -
-gibtsnicht entry_unavailable -
+missing entry_unavailable -
 id-first logged_in Welcome
 id-first-wrong logged_in_unconfirmed /login
 public-home logged_in_unconfirmed Welcome

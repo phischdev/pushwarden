@@ -9,7 +9,7 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 )
 
-// Die Adresse einer Push-Anmeldung ist ein Geheimnis und darf ihre Sitzung nicht überleben, egal wie diese endet.
+// The address of a push subscription is a secret and must not outlive its session, however that ends.
 func TestPushSubIsDeletedWithSession(t *testing.T) {
 	ctx := context.Background()
 	st, err := Open(filepath.Join(t.TempDir(), "w.db"))
@@ -39,23 +39,23 @@ func TestPushSubIsDeletedWithSession(t *testing.T) {
 		t.Helper()
 		var got int
 		if err := st.db.QueryRow(`SELECT count(*) FROM push_subs`).Scan(&got); err != nil || got != n {
-			t.Errorf("%s: %d Anmeldungen, erwartet %d (%v)", what, got, n, err)
+			t.Errorf("%s: %d subscriptions, want %d (%v)", what, got, n, err)
 		}
 	}
 	start("a", k1, "", now)
 	start("b", k2, "", now)
-	want("angelegt", 2)
+	want("created", 2)
 	if err := st.EndSession(ctx, "a"); err != nil {
 		t.Fatal(err)
 	}
-	want("beendet", 1)
+	want("ended", 1)
 	start("c", k1, "b", now)
-	want("ersetzt", 1)
+	want("replaced", 1)
 	if _, err := st.RemovePasskey(ctx, k1.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	want("Passkey entfernt", 0)
+	want("passkey removed", 0)
 	start("d", k2, "", now)
 	start("e", k2, "", now.Add(2*time.Hour))
-	want("abgelaufen", 1)
+	want("expired", 1)
 }

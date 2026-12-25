@@ -7,25 +7,25 @@ import (
 	"time"
 )
 
-// Auswahl für den Reiter „Log“: Filter, Suche und Zusammenfassen (Seiten: activity_page.go). Alles auf dem Server, damit
-// die Suche mehr erreicht als das, was gerade auf der Seite steht.
+// Selection for the Log tab: filter, search and folding (pages: activity_page.go). All on the server, so the
+// search reaches more than what is on the page.
 
 const (
-	// burstMin Aufrufe mit höchstens burstGap Abstand werden eine Zeile.
+	// burstMin calls with at most burstGap between them become one row.
 	burstMin = 5
 	burstGap = 10 * time.Second
-	// burstCalls: so viele Aufrufe zeigt eine aufgeklappte Zeile höchstens.
+	// burstCalls: an unfolded row shows at most this many calls.
 	burstCalls = 500
 	burstAreas = 3
 )
 
-// activityQuery: was die Seite sehen will.
+// activityQuery: what the page wants to see.
 type activityQuery struct {
-	Kind   string   // Filter-Pill, leer = alle
-	You    bool     // nur, was der Nutzer entschieden hat
-	Words  []string // müssen alle vorkommen
-	Before cursor   // nur, was davor liegt
-	Burst  string   // ID einer zusammengefassten Zeile: nur deren Aufrufe, einzeln
+	Kind   string   // filter pill, empty = all
+	You    bool     // only what the user decided
+	Words  []string // all must occur
+	Before cursor   // only what lies before it
+	Burst  string   // ID of a folded row: only its calls, one by one
 }
 
 func parseActivityQuery(v url.Values) (activityQuery, bool) {
@@ -34,7 +34,7 @@ func parseActivityQuery(v url.Values) (activityQuery, bool) {
 		Words: strings.Fields(strings.ToLower(short(v.Get("q"), nameLimit)))}, ok
 }
 
-// kinds ordnet jedes Outcome genau einer Pill zu. „Auto“ heißt: eine Regel hat entschieden, nicht der Nutzer.
+// kinds maps every outcome to exactly one pill. “Auto” means a rule decided, not the user.
 var kinds = map[string]string{
 	"approved": "approved", "allowed": "auto-approved", "denied": "denied", "blocked": "auto-blocked",
 	"error": "failed", "timeout": "failed", "aborted": "failed", "running": "open", "waiting": "open",
@@ -44,11 +44,11 @@ func kindOf(outcome string) string {
 	if k := kinds[outcome]; k != "" {
 		return k
 	}
-	return "open" // Unbekanntes soll auffallen, nicht verschwinden
+	return "open" // unknown outcomes should stand out, not disappear
 }
 
 func (q activityQuery) match(v activityView) bool {
-	if q.Kind != "" && v.Kind != q.Kind && !troubled(v.Covered, q.Kind) || q.You && v.By == "" {
+	if !q.selects(v, false) {
 		return false
 	}
 	if len(q.Words) == 0 {
@@ -63,13 +63,18 @@ func (q activityQuery) match(v activityView) bool {
 	return true
 }
 
-// troubled: Unter einem Login steht etwas mit diesem Ergebnis. Durchgelassen zu werden ist dort der Normalfall und zählt nicht.
-func troubled(covered []activityView, kind string) bool {
-	return kind != "auto-approved" && slices.ContainsFunc(covered, func(v activityView) bool { return v.Kind == kind || troubled(v.Covered, kind) })
+// selects: the call or a step below it passes the filters. Below a call it is normal to be let through, so
+// “auto-approved” does not count there.
+func (q activityQuery) selects(v activityView, below bool) bool {
+	kind := q.Kind == "" || v.Kind == q.Kind && !(below && v.Kind == "auto-approved")
+	if kind && (!q.You || v.By != "") {
+		return true
+	}
+	return slices.ContainsFunc(v.Covered, func(c activityView) bool { return q.selects(c, true) })
 }
 
-// searchText: Who, What, Begründung, Ergebnis und Gerät, auch von allem, was ein Login gedeckt hat. Andere Argumente als Eintrag und Webseite eines Logins stehen nicht darin, sie können Geheimes
-// enthalten (und kommen gar nicht erst aus dem Airlock-Client heraus).
+// searchText: who, what, reason, outcome and device, also of the steps below. Of the arguments only the entry and
+// website of a login are searched; others may contain secrets.
 func searchText(v activityView) string {
 	parts := []string{v.Agent, v.Tool, v.Reason, v.Outcome, v.Kind, v.By}
 	for _, c := range append(append([]crumbView{}, v.Who...), v.What...) {
@@ -84,26 +89,25 @@ func searchText(v activityView) string {
 	return strings.ToLower(strings.Join(parts, "\n"))
 }
 
-// burstView: viele gleichartige Aufrufe in einer Zeile.
+// burstView: many similar calls in one row.
 type burstView struct {
 	Count int `json:"count"`
-	// Open: Der Anfang liegt vor dem gelesenen Stück, es sind also mindestens Count.
+	// Open: the start lies before the part read so far, so there are at least Count.
 	Open   bool  `json:"open,omitempty"`
 	SpanMS int64 `json:"span_ms"`
-	// From: Damit beginnt die Seite genau bei dieser Folge, zum Aufklappen.
+	// From: a page from here starts exactly with this run, for unfolding.
 	From string `json:"from"`
-	// Areas: die ersten Bereiche, falls die Aufrufe keinen gemeinsamen Pfad haben.
+	// Areas: the first areas, if the calls have no common path.
 	Areas     []string `json:"areas"`
 	MoreAreas int      `json:"more_areas,omitempty"`
 }
 
-// foldable: Nur was eine Regel entschieden hat. Eigene Entscheidungen des Nutzers, Fehler und Offenes bleiben
-// immer einzeln stehen.
+// foldable: only what a rule decided. The user's own decisions, errors and open calls always stay separate.
 func foldable(v activityView) bool {
 	return v.By == "" && len(v.Covered) == 0 && (v.Kind == "auto-approved" || v.Kind == "auto-blocked")
 }
 
-// fold macht aus einer Folge eine Zeile. Ihre ID ist die des ältesten Aufrufs: Die bleibt, wenn neue dazukommen.
+// fold turns a run into one row. Its ID is that of the oldest call, which stays the same when new calls join.
 func fold(g []activityView, open bool) activityView {
 	first, last := g[len(g)-1], g[0]
 	b := &burstView{Count: len(g), Open: open, SpanMS: last.At.Sub(first.At).Milliseconds(),
@@ -123,12 +127,12 @@ func fold(g []activityView, open bool) activityView {
 	}
 	rule := first.ruleID
 	if slices.ContainsFunc(g, func(v activityView) bool { return v.ruleID != rule }) {
-		rule = "" // verschiedene Regeln, dann nennt die Zeile keine
+		rule = "" // different rules, so the row names none
 	}
 	return activityView{ruleID: rule, ID: first.ID, Pos: first.Pos, At: last.At, Agent: last.Agent, Outcome: last.Outcome, Kind: last.Kind, Who: last.Who, What: commonPath(g), Burst: b}
 }
 
-// commonPath: der gemeinsame Anfang aller Pfade, leer bei verschiedenen Bereichen.
+// commonPath: the common start of all paths, empty if the areas differ.
 func commonPath(vs []activityView) []crumbView {
 	p := vs[0].What
 	for _, v := range vs[1:] {

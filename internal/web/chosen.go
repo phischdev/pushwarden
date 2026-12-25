@@ -9,15 +9,15 @@ import (
 	"github.com/phischdev/pushwarden/internal/store"
 )
 
-// crumbView: ein Glied im Pfad Who oder What. On: hierauf galt die Entscheidung.
+// crumbView: one step in the path of Who or What. On marks what the decision applied to.
 type crumbView struct {
 	Label string `json:"label"`
 	On    bool   `json:"on,omitempty"`
-	// Claimed: vom Agenten nur behauptet (die Sitzung).
+	// Claimed: only claimed by the agent (the session).
 	Claimed bool `json:"claimed,omitempty"`
 }
 
-// chosenView: was der Nutzer entschieden hat, auf denselben Achsen wie das Bedienfeld.
+// chosenView: what the user decided, on the same axes as the panel.
 type chosenView struct {
 	Time string `json:"time,omitempty"` // once, 15 min, always
 	Text string `json:"text"`
@@ -40,13 +40,13 @@ func whatPath(tool string) []crumbView {
 	return out
 }
 
-// choose trägt in v ein, was e entschieden hat: die gewählten Glieder, die Dauer und einen Satz.
-// path: das Werkzeug zum Anzeigen, wie im Werkzeugbaum; leer heißt e.Tool.
+// choose fills in what e decided: the chosen steps, the duration and a sentence. path is the tool to display, as
+// in the tool tree; empty means e.Tool.
 func choose(v *activityView, e store.LogEntry, login airlock.Login, path string) {
 	if e.AgentSession != "" {
 		v.Who = whoPath(e.Agent, e.AgentSession)
 	}
-	result := resultText(e.Result)
+	result := e.Result
 	if result == decide.ResultHaltDenied {
 		v.Chosen = &chosenView{Text: "You pressed Emergency stop."}
 		return
@@ -74,11 +74,11 @@ func choose(v *activityView, e store.LogEntry, login airlock.Login, path string)
 	if node, ok := strings.CutPrefix(rule.What, ruleNode); ok {
 		last = min(last, len(whatPath(node))-1)
 	} else if rule.What == "tool" && login != (airlock.Login{}) {
-		last-- // dahinter steht noch der Eintrag
+		last-- // the login entry comes after it
 	}
 	v.What[last].On = true
 	t := "15 min"
-	if rule.Dur == "immer" {
+	if rule.Dur == "always" {
 		t = "always"
 	}
 	v.Chosen = &chosenView{Time: t, Text: "You chose: " + ruleLabel(withLogin(airlock.Request{AgentID: e.Agent, Tool: e.Tool, Path: path, Session: e.AgentSession}, login), rule) + "."}

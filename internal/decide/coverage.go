@@ -15,18 +15,18 @@ type callKey struct {
 	args [32]byte
 }
 
-// Coverage zählt für eine feste Liste offener Anfragen, was eine Zeitfreigabe mit abdeckt. Jede Anfrage
-// wird dafür einmal gelesen; ein Vergleich jeder mit jeder dauerte bei einer Flut Sekunden.
+// Coverage counts, for a fixed list of open requests, what a timed approval also covers. Each request is read
+// once; comparing every pair would take seconds in a flood.
 type Coverage struct {
 	tools map[toolKey]int
 	calls map[callKey]int
-	// own: was die Anfrage selbst zu tools und calls beiträgt.
+	// own: what the request itself adds to tools and calls.
 	own map[string]contribution
 }
 
 type contribution struct {
 	call callKey
-	// inTool und inCall: in den Zählern enthalten.
+	// inTool and inCall: included in the counters.
 	inTool, inCall bool
 }
 
@@ -38,7 +38,7 @@ func (d *Decider) Coverage(reqs []airlock.Request) *Coverage {
 		}
 		var o contribution
 		o.call, o.inCall = keyFor(r)
-		// Airlock nimmt eskalierte Anfragen nur von breiten Grants aus, ein call-Grant deckt auch sie.
+		// Airlock exempts escalated requests only from broad grants; a call grant covers them too.
 		o.inTool = !r.Escalated
 		if o.inTool {
 			c.tools[o.call.toolKey]++
@@ -51,7 +51,7 @@ func (d *Decider) Coverage(reqs []airlock.Request) *Coverage {
 	return c
 }
 
-// Covered zählt andere wartende Anfragen, die Airlock bei dieser Stufe mit freigeben würde.
+// Covered counts other waiting requests that Airlock would approve along with this level.
 func (c *Coverage) Covered(r airlock.Request, l Level) int {
 	g, err := grantFor(l)
 	if err != nil || g == nil {
@@ -80,7 +80,7 @@ func (c *Coverage) Covered(r airlock.Request, l Level) int {
 	return n
 }
 
-// keyFor liefert false, wenn die Argumente nicht eindeutig sind; sie gleichen dann nichts.
+// keyFor returns false if the arguments are ambiguous; they then equal nothing.
 func keyFor(r airlock.Request) (callKey, bool) {
 	k := callKey{toolKey: toolKey{r.AgentID, r.Tool}}
 	var err error
@@ -88,8 +88,8 @@ func keyFor(r airlock.Request) (callKey, bool) {
 	return k, err == nil
 }
 
-// argsDigest nutzt den Fingerabdruck der Freigabe mit festen übrigen Feldern. So gilt hier genau
-// dieselbe Vorstellung von „gleiche Argumente“.
+// argsDigest uses the approval's fingerprint with all other fields fixed, so "same arguments" means exactly the
+// same in both places.
 func argsDigest(args json.RawMessage) ([32]byte, error) {
 	return binding.Digest(airlock.Request{ID: "-", AgentID: "-", Tool: "-", ExpiresAt: time.Unix(0, 0), Args: args}, "args")
 }

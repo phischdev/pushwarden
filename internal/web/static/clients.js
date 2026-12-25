@@ -1,5 +1,6 @@
-// Clients im Reiter „Rules“: wer über Warden arbeitet, was er hat, welche Regeln ihn betreffen und wann er zuletzt da
-// war. Alles kommt aus Airlock (clients.go). Ändern lässt sich nur eins: einen Client pausieren (pause.go).
+// Clients in the “Rules” tab: who works through Warden, what they have, which rules concern them and when they were last
+// active. Everything comes from Airlock (clients.go). Only one thing can be changed: pausing a client (pause.go).
+import { latest } from './logic.js';
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -12,20 +13,18 @@ export function ago(at, now) {
 }
 
 export const summary = (d) => [plural(d.services.length, 'service'), d.rules.length + d.fixed.length ? plural(d.rules.length + d.fixed.length, 'rule') : 'no rules'].join(' · ');
-// Die Uhrzeit statt einer Restzeit: Diese Ansicht zählt nicht mit.
+// The time of day instead of the time left, because this view does not count down.
 export const until = (at) => `until ${new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
 export const share = (s) => (s.has === s.of ? `all ${s.of}` : `${s.has} of ${s.of}`);
 
-// Eine Gruppe mit nur einem Client gleichen Namens wäre eine Zeile zu viel („agent-a › agent-a“).
+// A group with a single client of the same name would be one line too many (“agent-a › agent-a”).
 export const flat = (nodes) => nodes.map((n) => (n.children?.length === 1 && n.children[0].label === n.label ? n.children[0] : n));
 
-export function createClients({ root, el, button, api, isOpen, isBusy, onWorked, onError, openLog, now, ask, say, lift }) {
-  let data = null, key = '', loading = false;
+export function createClients({ root, el, button, api, isOpen, isBusy, onWorked, onError, onFail, openLog, now, ask, say, lift }) {
+  let data = null, key = '';
   const open = new Set();
 
-  async function refresh() {
-    if (loading) return;
-    loading = true;
+  const refresh = latest(async () => {
     try {
       data = await api('GET', '/api/clients');
       onWorked();
@@ -33,8 +32,8 @@ export function createClients({ root, el, button, api, isOpen, isBusy, onWorked,
     } catch (err) {
       onError(err, Boolean(data));
       if (!data && err.code !== 'auth') root.replaceChildren(el('div', { class: 'notice warn' }, el('p', {}, err.message)));
-    } finally { loading = false; }
-  }
+    }
+  });
 
   const part = (title, ...content) => el('section', { class: 'client-part' }, el('h3', {}, title), ...content);
   const service = (s) => el('li', {}, el('span', {}, s.label), el('small', {}, share(s)),
@@ -44,7 +43,7 @@ export function createClients({ root, el, button, api, isOpen, isBusy, onWorked,
 
   async function pause(n) {
     if (!await ask(`Pause ${n.name}?`, 'All of its calls through Warden are blocked and its open requests are denied. To resume it, you need your passkey.', 'Pause')) return;
-    try { say((await api('POST', `/api/clients/${encodeURIComponent(n.key.slice(2))}/pause`)).message); } catch (err) { onError(err, true); }
+    try { say((await api('POST', `/api/clients/${encodeURIComponent(n.key.slice(2))}/pause`)).message); } catch (err) { onFail(err); }
     refresh();
   }
 

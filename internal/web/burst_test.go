@@ -17,17 +17,17 @@ func TestGroupsBurstsButNothingImportant(t *testing.T) {
 		id++
 		rows = append(rows, airlock.AuditRow{ID: id, At: start.Add(time.Duration(sec * float64(time.Second))), AgentID: agent, Tool: tool, Result: result, RequestID: fmt.Sprint(id)})
 	}
-	for i := range 4 { // zu wenige
+	for i := range 4 { // too few
 		add(float64(i), "agent-a", "home/read:a", "success")
 	}
 	for i := range 395 {
 		add(100+float64(i)*0.03, "agent-a", fmt.Sprintf("mail/read:t%d", i), "denied")
 	}
 	add(113, "agent-a", "mail/read:x", "error")
-	for i := range 6 { // in der Mitte eine Entscheidung
+	for i := range 6 { // a decision in the middle
 		add(200+float64(i), "claude-laptop", "notion/read:fetch", "success")
 	}
-	for i := range 6 { // zu weit auseinander
+	for i := range 6 { // too far apart
 		add(300+float64(i)*30, "agent-a", "mail/read:y", "denied")
 	}
 	add(600, "agent-a", "mail/read:z", "received")
@@ -59,11 +59,11 @@ func TestGroupsBurstsButNothingImportant(t *testing.T) {
 		}
 	}
 	if groups != 1 || errs != 1 || chosen != 1 || calls != len(rows) || got[0].Outcome != "waiting" {
-		t.Fatalf("Gruppen %d, Fehler %d, entschieden %d, gezählt %d von %d", groups, errs, chosen, calls, len(rows))
+		t.Fatalf("groups %d, errors %d, decided %d, counted %d of %d", groups, errs, chosen, calls, len(rows))
 	}
 }
 
-// Derselbe Aufruf mehrfach kurz hintereinander: Die Freigabe gehört zu dem, der auf sie gewartet hat.
+// The same call several times in a row: the approval belongs to the one that waited for it.
 func TestDecisionGoesToTheCallThatWaited(t *testing.T) {
 	at := func(ms int) time.Time { return start.Add(time.Duration(ms) * time.Millisecond) }
 	row := func(id int64, ms int, req, result string) airlock.AuditRow {
@@ -78,7 +78,7 @@ func TestDecisionGoesToTheCallThatWaited(t *testing.T) {
 	}
 }
 
-// Eine Regel hat entschieden, kurz nachdem der Nutzer denselben Aufruf freigab: Das bleibt „auto“.
+// A rule decided shortly after the user approved the same call: that stays “auto”.
 func TestRuleIsNotAnApproval(t *testing.T) {
 	at := func(ms int) time.Time { return start.Add(time.Duration(ms) * time.Millisecond) }
 	row := func(id int64, ms int, req, result, code string) airlock.AuditRow {
@@ -87,7 +87,7 @@ func TestRuleIsNotAnApproval(t *testing.T) {
 	rows := []airlock.AuditRow{row(1, 0, "mine", "received", ""), row(2, 1, "mine", "hitl_pending", "p1"), row(3, 3000, "mine", "success", ""),
 		row(4, 2000, "rule", "received", ""), row(5, 3000, "rule", "hitl_granted", "rule:g1"), row(6, 3001, "rule", "success", "")}
 	got := buildActivity(rows, []store.LogEntry{{RequestID: "p1", At: at(2990), Agent: "a", Tool: "mail/read:x", Result: "approved"},
-		{RequestID: "weg", At: at(2990), Agent: "a", Tool: "mail/read:x", Result: "approved"}}, nil)
+		{RequestID: "gone", At: at(2990), Agent: "a", Tool: "mail/read:x", Result: "approved"}}, nil)
 	for _, v := range got {
 		if want := map[string]string{"mine": "approved", "rule": "allowed"}[v.ID]; v.Outcome != want {
 			t.Errorf("%s: %s", v.ID, v.Outcome)

@@ -13,8 +13,8 @@ import (
 
 type pauseAirlock struct {
 	*clientsAirlock
-	err     error // Antwort auf das Anlegen
-	lost    bool  // die Regel entsteht trotz err
+	err     error // answer to creating the rule
+	lost    bool  // the rule is created despite err
 	asks    int
 	revoked []string
 }
@@ -55,14 +55,14 @@ func clientNamed(t *testing.T, s *site, name string) *clientDetail {
 			}
 		}
 	}
-	t.Fatal(name + " fehlt")
+	t.Fatal(name + " missing")
 	return nil
 }
 
 func TestPauseAndResume(t *testing.T) {
 	s, f := pauseSite(t)
 	if clientNamed(t, s, "agent-a-inbox").Paused != nil {
-		t.Fatal("schon pausiert")
+		t.Fatal("already paused")
 	}
 	s.b.want(200, "POST", "/api/clients/agent-a-inbox/pause", "")
 	d := clientNamed(t, s, "agent-a-inbox")
@@ -70,19 +70,19 @@ func TestPauseAndResume(t *testing.T) {
 		t.Errorf("%+v %+v", d.Paused, d.Rules)
 	}
 	if clientNamed(t, s, "agent-a").Paused != nil {
-		t.Error("trifft auch andere")
+		t.Error("affects others too")
 	}
-	// Zweimal pausieren legt keine zweite Regel an, sonst wäre der Client nach einmal Aufheben noch gesperrt.
+	// Pausing twice creates no second rule, or the client would still be blocked after lifting one.
 	s.b.want(409, "POST", "/api/clients/agent-a-inbox/pause", "")
 	if f.asks != 1 {
-		t.Errorf("%d Regeln angelegt", f.asks)
+		t.Errorf("%d rules created", f.asks)
 	}
-	// Aufheben geht nicht ohne Passkey.
+	// Lifting does not work without a passkey.
 	s.b.want(403, "DELETE", "/api/rules/new", "")
 	if len(f.revoked) != 0 {
-		t.Error("ohne Passkey aufgehoben")
+		t.Error("lifted without a passkey")
 	}
-	// Mit Passkey schon, und im Protokoll steht, wer wieder darf.
+	// With a passkey it does, and the log says who may work again.
 	proof := s.unblock("new")
 	s.b.want(200, "POST", "/api/rules/new/unblock/finish", proof)
 	es, _ := s.app.cfg.Store.Log(t.Context(), 10)
@@ -104,7 +104,7 @@ func TestPauseUnknownClient(t *testing.T) {
 	s, f := pauseSite(t)
 	s.b.want(404, "POST", "/api/clients/agent-a-unknown/pause", "")
 	if f.asks != 0 {
-		t.Error("Airlock gefragt")
+		t.Error("Airlock was asked")
 	}
 	for _, m := range []string{"GET", "PUT", "DELETE"} {
 		if w := s.b.do(m, "/api/clients/agent-a/pause", nil); w.Code != 405 {
@@ -113,7 +113,7 @@ func TestPauseUnknownClient(t *testing.T) {
 	}
 }
 
-// Die Verbindung bricht nach dem Absenden ab: Warden sieht nach, statt zu raten oder doppelt anzulegen.
+// The connection breaks after sending: Warden looks it up instead of guessing or creating a second rule.
 func TestPauseAfterLostAnswer(t *testing.T) {
 	s, f := pauseSite(t)
 	f.err, f.lost = airlock.ErrUnavailable, true
@@ -124,11 +124,11 @@ func TestPauseAfterLostAnswer(t *testing.T) {
 		t.Error(raw)
 	}
 	if es, _ := s.app.cfg.Store.Log(t.Context(), 10); len(es) != 0 {
-		t.Errorf("behauptet eine Pause: %+v", es)
+		t.Errorf("claims a pause: %+v", es)
 	}
 }
 
-// Eine Sperre für die ganze Gruppe lässt sich nicht bei einem einzelnen Client aufheben.
+// A block for the whole group cannot be lifted at a single client.
 func TestPausedByAGroup(t *testing.T) {
 	s, f := pauseSite(t)
 	f.rules = []airlock.Rule{anyRule("g", true, "group=agent-a", "everything")}

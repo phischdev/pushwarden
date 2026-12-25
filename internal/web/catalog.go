@@ -5,15 +5,14 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
+	"time"
 
 	"github.com/phischdev/pushwarden/internal/airlock"
 )
 
-// Katalog im Reiter „Rules“, nur zum Ansehen: ein reines Verzeichnis aller Werkzeuge als Baum. Was für
-// wen gilt, steht unter „Active“ (rules.go, config_rules.go). Einzige Quelle ist Airlock.
+// The catalog in the Rules tab, read-only: a plain directory of all tools as a tree. What applies to whom is shown
+// next to it (rules.go, config_rules.go). Airlock is the only source.
 
-// CatalogSource: airlock.Client erfüllt es.
 type CatalogSource interface {
 	Tools(ctx context.Context) ([]airlock.Tool, error)
 	Health(ctx context.Context) (airlock.Health, error)
@@ -22,19 +21,19 @@ type CatalogSource interface {
 
 const descriptionLimit = 240
 
-// nodeView: eine Ebene oder ein Werkzeug.
+// nodeView: a level or a tool.
 type nodeView struct {
-	Key   string `json:"key"` // Knoten „firetv:elevated“ oder der Rohname des Werkzeugs
+	Key   string `json:"key"` // node “firetv:elevated” or the raw name of the tool
 	Label string `json:"label"`
-	// Count: so viele Werkzeuge liegen darunter; 0 beim Werkzeug selbst.
+	// Count: number of tools below; 0 for a tool.
 	Count       int    `json:"count,omitempty"`
 	Description string `json:"description,omitempty"`
 	Original    string `json:"original,omitempty"`
-	// Name: so sieht der Agent das Werkzeug, „firetv_elevated_install-apk“.
+	// Name: how the agent sees the tool, “firetv_elevated_install-apk”.
 	Name string `json:"name,omitempty"`
-	// Unsorted: bei der Ebene „Unsorted“: Airlock verbietet diese Werkzeuge, bis sie eingeordnet sind.
+	// Unsorted: the level “Unsorted”. Airlock forbids these tools until they are sorted.
 	Unsorted bool       `json:"unsorted,omitempty"`
-	Missing  bool       `json:"missing,omitempty"` // in der Konfiguration, aber gerade nicht im Angebot
+	Missing  bool       `json:"missing,omitempty"` // configured, but not offered right now
 	Children []nodeView `json:"children,omitempty"`
 }
 
@@ -50,57 +49,39 @@ type connectionView struct {
 
 type catalogView struct {
 	Nodes []nodeView `json:"nodes"`
-	// Unsorted: Werkzeuge, die zu keinem Dienst gehören; kein Client sieht sie. Was in einem Dienst steht, aber in
-	// keiner Ebene, hängt im Baum unter „Unsorted“ dieses Dienstes.
+	// Unsorted: tools that belong to no service; no client sees them. A tool in a service but in no level is in
+	// the tree, under “Unsorted” of that service.
 	Unsorted    []unsortedView   `json:"unsorted"`
 	Connections []connectionView `json:"connections"`
 }
 
-// toolCache hält Airlocks Werkzeugliste (gut 700 KB), bis sich ihr Fingerabdruck ändert.
-type toolCache struct {
-	mu          sync.Mutex
-	fingerprint string
-	tools       map[string]string // Originalname -> Beschreibung
-}
+// toolCache keeps Airlock's tool list (a good 700 KB) until its fingerprint changes: raw name -> description.
+type toolCache struct{ sharedCache[map[string]string] }
 
 func (c *toolCache) get(ctx context.Context, src CatalogSource, fingerprint string) (map[string]string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.tools != nil && fingerprint != "" && c.fingerprint == fingerprint {
-		return c.tools, nil
-	}
-	list, err := src.Tools(ctx)
-	if err != nil {
-		return nil, err
-	}
-	tools := make(map[string]string, len(list))
-	for _, t := range list {
-		tools[t.Name] = summary(t.Description)
-	}
-	c.tools, c.fingerprint = tools, fingerprint
-	return tools, nil
+	known := func(time.Duration) bool { return fingerprint != "" }
+	return c.sharedCache.get(ctx, fingerprint, time.Now(), known, func(ctx context.Context) (map[string]string, error) {
+		list, err := src.Tools(ctx)
+		if err != nil {
+			return nil, err
+		}
+		tools := make(map[string]string, len(list))
+		for _, t := range list {
+			tools[t.Name] = summary(t.Description)
+		}
+		return tools, nil
+	})
 }
 
-// summary: der erste Absatz. Beschreibungen stammen von fremden Servern und kommen nur als sichtbar gemachter Text an.
+// summary: the first paragraph. Descriptions come from other servers and are only passed on with hidden characters
+// made visible.
 func summary(s string) string {
 	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n\n")
 	return short(strings.Join(strings.Fields(s), " "), descriptionLimit)
 }
 
-func (a *App) catalogSource(w http.ResponseWriter) (CatalogSource, bool) {
-	src, ok := a.cfg.Airlock.(CatalogSource)
-	if !ok {
-		writeJSON(w, http.StatusNotImplemented, apiError{"The catalog is not available here.", "internal"})
-		return nil, false
-	}
-	return src, true
-}
-
 func (a *App) catalog(w http.ResponseWriter, r *http.Request) {
-	src, ok := a.catalogSource(w)
-	if !ok {
-		return
-	}
+	src := a.cfg.Airlock
 	health, err := src.Health(r.Context())
 	if err != nil {
 		a.fail(w, err)
@@ -130,7 +111,7 @@ func buildCatalog(p airlock.Policy, tools map[string]string, health airlock.Heal
 	finish(&root)
 	v.Nodes = root.Children
 	for name, desc := range tools {
-		// Nur Server, die einen Dienst haben; die Werkzeuge des Probe-Servers gehören mit Absicht zu keinem.
+		// Only servers that have a service; the tools of the probe server belong to none on purpose.
 		if !sorted[name] && providers[providerOf(name)] {
 			v.Unsorted = append(v.Unsorted, unsortedView{short(name, nameLimit), desc})
 		}
@@ -147,8 +128,8 @@ func buildCatalog(p airlock.Policy, tools map[string]string, health airlock.Heal
 	return v
 }
 
-// policyTree ordnet alle Werkzeuge unter Dienst und Ebene, in der Reihenfolge aus airlock.yaml; nicht eingeordnete
-// unter „Unsorted“ am Ende des Dienstes. Werkzeuge nach Namen. tools: Beschreibungen, darf fehlen.
+// policyTree sorts all tools by service and level, in the order of airlock.yaml; unsorted ones come last in their
+// service. Tools are sorted by name. tools holds the descriptions and may be nil.
 func policyTree(p airlock.Policy, tools map[string]string) nodeView {
 	root := nodeView{Children: []nodeView{}}
 	for _, s := range p.Services {
@@ -164,7 +145,7 @@ func policyTree(p airlock.Policy, tools map[string]string) nodeView {
 		insert(&root, t, nodeView{Key: t.Original, Label: short(lastPart(t.Path), nameLimit), Description: tools[t.Original],
 			Name: short(t.Name, nameLimit), Original: short(t.Original, nameLimit), Missing: !t.Available})
 	}
-	// Ebenen ohne Werkzeug zeigen nichts.
+	// Levels without a tool show nothing.
 	for i := range root.Children {
 		root.Children[i].Children = slices.DeleteFunc(root.Children[i].Children, func(n nodeView) bool { return n.Children == nil })
 	}
@@ -174,7 +155,7 @@ func policyTree(p airlock.Policy, tools map[string]string) nodeView {
 
 func providerOf(name string) string { p, _, _ := strings.Cut(name, "/"); return p }
 
-// insert hängt ein Werkzeug unter Dienst und Ebene; nicht eingeordnet unter „Unsorted“.
+// insert puts a tool under its service and level, or under “Unsorted”.
 func insert(root *nodeView, t airlock.PolicyTool, leaf nodeView) {
 	at := root
 	keys := t.Nodes()
@@ -196,7 +177,7 @@ func insert(root *nodeView, t airlock.PolicyTool, leaf nodeView) {
 	at.Children = append(at.Children, leaf)
 }
 
-// finish zählt die Werkzeuge je Ebene.
+// finish counts the tools of each level.
 func finish(n *nodeView) {
 	for i := range n.Children {
 		c := &n.Children[i]

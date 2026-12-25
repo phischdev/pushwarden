@@ -22,24 +22,25 @@ func TestPasskeyCodeAddsPasskeyOnAnotherDevice(t *testing.T) {
 	if out.Link != origin+"/#code="+out.Code || !out.Expires.Equal(s.time().Add(10*time.Minute)) {
 		t.Fatalf("%+v", out)
 	}
-	// Quadratisch, mit dem Suchmuster oben links.
+	// Square, with the finder pattern at the top left.
 	if n := len(out.QR); n < 21 || len(out.QR[0]) != n || !strings.HasPrefix(out.QR[0], "11111110") {
 		t.Fatal(out.QR)
 	}
-	// Ein anderer Browser ohne Sitzung löst den Code ein und meldet sich mit dem neuen Passkey an.
+	// Another browser without a session redeems the code and signs in with the new passkey.
 	b, k := s.browser(), testpasskey.New(t)
 	cc := b.beginRegister(out.Code)
 	b.want(201, "POST", "/api/register/finish", string(body(k.Create(t, cc, testpasskey.Opts{}))))
 	b.login(k)
 	s.browser().want(403, "POST", "/api/register/begin", `{"code":"`+out.Code+`"}`)
-	if raw := s.b.want(200, "GET", "/api/log", "").Body.String(); !strings.Contains(raw, decide.ResultPasskeyCode) || strings.Contains(raw, out.Code) {
-		t.Fatal(raw)
+	es, err := s.st.Log(t.Context(), 10)
+	if raw := asJSON(t, es); err != nil || !strings.Contains(raw, decide.ResultPasskeyCode) || strings.Contains(raw, out.Code) {
+		t.Fatal(raw, err)
 	}
 }
 
 func TestPasskeyCodeNeedsPasskey(t *testing.T) {
 	s := newSite(t, decide.Config{}, request("r1", "x", `{}`))
-	// Sitzung allein, fremder Schlüssel, ohne Nutzerprüfung, zweimal benutzt: kein Code.
+	// Session alone, foreign key, no user verification, used twice: no code.
 	s.browser().want(401, "POST", "/api/passkeys/code/begin", "")
 	s.fail(403, "ceremony", "POST", "/api/passkeys/code/finish", "{}")
 	s.fail(403, "ceremony", "POST", "/api/passkeys/code/finish", string(body(testpasskey.New(t).Assert(t, s.beginCode(), testpasskey.Opts{}))))
@@ -47,7 +48,7 @@ func TestPasskeyCodeNeedsPasskey(t *testing.T) {
 	once := s.assert(s.beginCode())
 	s.b.want(200, "POST", "/api/passkeys/code/finish", once)
 	s.fail(403, "ceremony", "POST", "/api/passkeys/code/finish", once)
-	// Die Bestätigung einer Freigabe gilt nicht als Bestätigung für einen Code.
+	// Confirming an approval does not count as confirming a code.
 	s.beginCode()
 	s.fail(403, "ceremony", "POST", "/api/passkeys/code/finish", s.assert(s.begin(s.first(), "once")))
 	late := s.assert(s.beginCode())

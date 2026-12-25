@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { JWK } from 'jose';
 import { z } from 'zod';
-import { env, jsonFile, log, secretFile } from '../shared/env.ts';
+import { env, jsonFile, log, searchForLog, secretFile } from '../shared/env.ts';
 import { callerOf, reply, serveMcp, surviveStrayRejections } from '../shared/mcp-http.ts';
 import { coveredAgent } from '../shared/receipt.ts';
 import { seal } from '../shared/seal.ts';
@@ -69,7 +69,7 @@ function build(): McpServer {
       } catch (error) {
         status = statusOf(error);
       } finally {
-        log('resolve', { agent: caller, name, status });
+        log('resolve', { agent: caller, name: searchForLog(name), status });
       }
       return reply(status, true);
     },

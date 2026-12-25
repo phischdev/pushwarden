@@ -34,8 +34,9 @@ const fake = () => {
   server('ok');
   writeFileSync(join(dir, 'data.json'), JSON.stringify({ status: 'unlocked', items: raw(first) }));
   writeFileSync(join(dir, 'key'), 'key\n');
-  const start = () => bitwardenBackend({ sessionFile: join(dir, 'key'), dataFile: join(dir, 'data.json'), env: { PATH: process.env.PATH, BW_BIN: new URL('./fake-bw.mjs', import.meta.url).pathname, FAKE_SERVER: join(dir, 'server') } });
-  return { start, server, dir };
+  const start = (now?: () => number) => bitwardenBackend({ ...(now ? { now } : {}), sessionFile: join(dir, 'key'), dataFile: join(dir, 'data.json'), env: { PATH: process.env.PATH, BW_BIN: new URL('./fake-bw.mjs', import.meta.url).pathname, FAKE_SERVER: join(dir, 'server') } });
+  const syncs = (): number => readFileSync(join(dir, 'server.syncs'), 'utf8').length;
+  return { start, server, syncs, dir };
 };
 
 async function bitwarden(): Promise<Connector> {
@@ -110,4 +111,31 @@ test('bitwarden: many at once, also while syncing', async () => {
   const items = Promise.all(Array.from({ length: 6 }, () => backend.item('shop')));
   await backend.refresh();
   assert.ok((await items).every((i) => i?.name === 'shop'));
+});
+
+test('bitwarden: unknown names cannot make it sync again and again', async () => {
+  const { start, server, syncs } = fake();
+  let clock = Date.now();
+  const backend = start(() => clock);
+  await backend.refresh();
+  const before = syncs();
+  assert.deepEqual(await Promise.all(['no 1', 'no 2', 'no 3'].map((q) => backend.item(q))), [null, null, null]);
+  for (const q of ['no 4', 'no 5']) assert.equal(await backend.item(q), null);
+  assert.equal(syncs() - before, 1);
+
+  server('ok', [entry('added')]);
+  assert.equal(await backend.item('added'), null); // still in the pause
+  clock += 30_000;
+  assert.equal((await backend.item('added'))?.name, 'added');
+  assert.equal(syncs() - before, 2);
+});
+
+test('bitwarden: a failed sync after an unknown name also starts the pause', async () => {
+  const { start, server, syncs } = fake();
+  const backend = start(() => 1);
+  await backend.refresh();
+  const before = syncs();
+  server('offline');
+  for (const q of ['no 1', 'no 2', 'no 3']) assert.equal(await backend.item(q), null);
+  assert.equal(syncs() - before, 1);
 });

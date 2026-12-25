@@ -49,13 +49,13 @@ func TestLoginCard(t *testing.T) {
 	if got := strings.Join(what, " "); got != "node:login=browser-login tool=login call=account.example.com" {
 		t.Error(got)
 	}
-	// Schickt der Agent eine Sitzung, ist sie die letzte Krume bei Who; auch dann nur genau dieser Login.
+	// If the agent sends a session, it is the last crumb of Who; then too only for exactly this login.
 	r.Session = "agent-a:x"
 	if c := ruleChoices(r).Who; c[len(c)-1] != (choiceView{Key: "session", Label: "this session", Claimed: true}) {
 		t.Error(c)
 	}
 	r.Session = ""
-	// Mehr oder zu Langes in den Argumenten: normale Karte, alles einzeln zu sehen.
+	// More or too long values in the arguments: the normal card, with everything shown separately.
 	for _, args := range []string{`{"entry":"a","website":"https://a","x":1}`, `{"entry":"` + strings.Repeat("a", nameLimit+1) + `","website":"https://a"}`} {
 		r.Args = json.RawMessage(args)
 		if viewLogin(r) != nil {
@@ -70,7 +70,7 @@ func TestLoginName(t *testing.T) {
 		"Work": {Entry: "Work", Website: "a.example"}, "real.example with “x”": {Entry: "x", Website: "https://bank.example@real.example/"},
 	} {
 		if got := loginName(l); got != want {
-			t.Errorf("%q statt %q", got, want)
+			t.Errorf("%q, want %q", got, want)
 		}
 	}
 }
@@ -78,14 +78,14 @@ func TestLoginName(t *testing.T) {
 func TestLoginRuleSentences(t *testing.T) {
 	r := airlock.Request{AgentID: "agent-a", Tool: "login/use:login", Args: json.RawMessage(loginArgs)}
 	for want, l := range map[string]decide.Level{
-		"agent-a may always sign in to account.example.com":                 "r|allow|agent|call|immer",
+		"agent-a may always sign in to account.example.com":                 "r|allow|agent|call|always",
 		"all agent-a clients may sign in to account.example.com for 15 min": "r|allow|group:agent-a|call|15m",
-		"everyone may never sign in to account.example.com":                 "r|deny|everyone|call|immer",
-		"agent-a may never use login › use › login":                         "r|deny|agent|tool|immer",
+		"everyone may never sign in to account.example.com":                 "r|deny|everyone|call|always",
+		"agent-a may never use login › use › login":                         "r|deny|agent|tool|always",
 	} {
 		rule, ok := decide.ParseRule(l)
 		if got := ruleLabel(r, rule); !ok || got != want {
-			t.Errorf("%q statt %q", got, want)
+			t.Errorf("%q, want %q", got, want)
 		}
 	}
 	call := airlock.Node{Kind: "call", Name: "login/use:login", Login: aLogin}
@@ -102,7 +102,7 @@ func TestLoginRuleSentences(t *testing.T) {
 	}
 }
 
-// receiptStub: Airlock mit Beleg.
+// receiptStub: Airlock with receipts.
 type receiptStub struct{ *auditStub }
 
 func (s receiptStub) AuditCovered(_ context.Context, ids []string) ([]airlock.AuditRow, error) {
@@ -120,7 +120,8 @@ func (s receiptStub) add(agent, tool, req, result, covered string, l airlock.Log
 	s.auditStub.rows = append(s.auditStub.rows, airlock.AuditRow{ID: n, At: logStart.Add(time.Duration(n) * time.Minute), AgentID: agent, Tool: tool, RequestID: req, Result: result, CoveredBy: covered, Login: l})
 }
 
-// Zwischen Anfrage und Freigabe liegen hunderte andere Aufrufe: Das Passwort steht trotzdem genau einmal da, unter dem Login.
+// Hundreds of other calls lie between request and approval: the password still appears exactly once, under its
+// login.
 func TestCoveredReadStaysUnderItsLogin(t *testing.T) {
 	s := receiptStub{&auditStub{}}
 	s.add("agent-a", "login/use:login", "L", "received", "", aLogin)
@@ -159,7 +160,7 @@ func TestCoveredReadStaysUnderItsLogin(t *testing.T) {
 	if seen["L"] != 1 || seen["L>S"] != 1 || seen["S"] != 0 || seen["orphan"] != 1 {
 		t.Error(seen["L"], seen["L>S"], seen["S"], seen["orphan"])
 	}
-	// Die Suche findet den Login auch über das, was er gedeckt hat.
+	// The search also finds the login through what it covered.
 	p, err := defaultPager.page(t.Context(), s, activityQuery{Before: newest, Words: []string{"secrets", "agent-a"}}, nil, nil)
 	if err != nil || len(p.Items) != 1 || p.Items[0].ID != "L" {
 		t.Error(p.Items, err)
@@ -168,14 +169,14 @@ func TestCoveredReadStaysUnderItsLogin(t *testing.T) {
 
 func TestLogNamesTheGroupRule(t *testing.T) {
 	v := activityView{Who: whoPath("agent-a", ""), What: loginPath("login/use:login", aLogin)}
-	e := store.LogEntry{Agent: "agent-a", Tool: "login/use:login", AgentSession: "agent-a:x", Level: "r|allow|group:agent-a|call|immer", Result: "approved"}
+	e := store.LogEntry{Agent: "agent-a", Tool: "login/use:login", AgentSession: "agent-a:x", Level: "r|allow|group:agent-a|call|always", Result: "approved"}
 	choose(&v, e, aLogin, "")
 	if crumbText(v.Who) != "[all agent-a clients] › agent-a › x" || crumbText(v.What) != "browser-login › login › [account.example.com]" ||
 		v.Chosen.Text != "You chose: all agent-a clients may always sign in to account.example.com." {
 		t.Error(crumbText(v.Who), crumbText(v.What), v.Chosen.Text)
 	}
 	v = activityView{Who: whoPath("agent-a", ""), What: loginPath("login/use:login", aLogin)}
-	e.Level = "r|deny|agent|tool|immer"
+	e.Level = "r|deny|agent|tool|always"
 	choose(&v, e, aLogin, "")
 	if crumbText(v.What) != "browser-login › [login] › account.example.com" {
 		t.Error(crumbText(v.What))
@@ -192,7 +193,7 @@ func TestBlockedLoginShowsAtItsRule(t *testing.T) {
 		t.Error(c)
 	}
 	if c := clash([]unit{{agent: "agent-a"}}, []airlock.Node{this}, block(other), p); c != nil {
-		t.Error("anderer Login:", c)
+		t.Error("other login:", c)
 	}
 }
 
@@ -212,14 +213,14 @@ func TestBroadAllowDoesNotReachExactOnly(t *testing.T) {
 		"": {Kind: "node", Name: "mail"},
 	} {
 		if got := at(n); got != want {
-			t.Errorf("%q statt %q", got, want)
+			t.Errorf("%q, want %q", got, want)
 		}
 	}
 	if got := at(airlock.Node{Kind: "node", Name: "login"}); !strings.HasPrefix(got, "none") {
 		t.Error(got)
 	}
 	if got := at(airlock.Node{Kind: "call", Name: raw("login/use:login"), Login: aLogin}); got != "" {
-		t.Error("genau dieser Login:", got)
+		t.Error("exactly this login:", got)
 	}
 }
 

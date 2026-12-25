@@ -21,7 +21,7 @@ func merged(t *testing.T, airlock string) (map[string]any, []string, error) {
 	if err := c.readAgents(user); err != nil {
 		return nil, nil, err
 	}
-	out, err := c.airlockConfig(user, map[string]string{"bot": "h"}, secrets{"geheim", "sitzung"})
+	out, err := c.airlockConfig(user, map[string]string{"bot": "h"}, secrets{"mgmt-secret", "session-key"})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -43,7 +43,7 @@ func at(m map[string]any, path string) any {
 	return v
 }
 
-// Alles, was Warden nicht kennt, kommt unverändert an, auch Künftiges.
+// Everything Warden does not know arrives unchanged, also options that do not exist yet.
 func TestAirlockFilePassesThrough(t *testing.T) {
 	m, _, err := merged(t, `
 providers:
@@ -78,7 +78,7 @@ something_new: { deep: { er: 0x1F } }
 		"server|allowed_origins": `["https://x.example"]`, "security|limits|max_concurrent_calls_per_agent": `3`,
 		"agents|mine|allow": `["github/get_me"]`, "profiles|mine|ask": `["github/*"]`, "something_new|deep|er": `31`,
 		"tool_groups|gh|read|tools": `["get_me"]`, "agents|bot|services": `["gh"]`, "agents|bot|groups": `["coding"]`,
-		// Wardens Teil daneben:
+		// Next to it, Warden's part:
 		"server|management_api|host": `"127.0.0.1"`, "server|auth_required": `true`, "approvals|provider": `[]`, "approvals|timeout_ms": `1800000`,
 		"audit|redact_fields": `[]`, "providers|airlock|enabled": `false`, "agents|bot|inherit_default": `false`,
 		"agents|bot|token_sha256": `"h"`, "agents|mine|inherit_default": `false`,
@@ -86,7 +86,7 @@ something_new: { deep: { er: 0x1F } }
 		"agents|mine|deny": `["airlock/request_approval","airlock/await_approval","airlock/ask_user"]`,
 	} {
 		if got, _ := json.Marshal(at(m, path)); string(got) != want {
-			t.Errorf("%s: %s statt %s", path, got, want)
+			t.Errorf("%s: %s, want %s", path, got, want)
 		}
 	}
 }
@@ -116,29 +116,29 @@ func TestFixedValuesAreNotOverwrittenSilently(t *testing.T) {
 		"agents: { bot: { inherit_default: true } }":                 "agents.bot.inherit_default",
 	} {
 		_, _, err := merged(t, p+in)
-		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), "geheim") {
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), "mgmt-secret") {
 			t.Errorf("%s: %v", in, err)
 		}
 	}
 	if _, _, err := merged(t, "providers: { github: {}, airlock: { type: builtin, enabled: true } }"); err == nil || !strings.Contains(err.Error(), "providers.airlock.enabled") {
 		t.Error(err)
 	}
-	// Dieselben Werte dürfen dastehen.
+	// The same values may be there.
 	if _, _, err := merged(t, p+"server: { port: 4111, auth_required: true, expose_tools_api: false, management_api: { enabled: true } }\naudit: { redact_fields: [] }\napprovals:\n"); err != nil {
 		t.Error(err)
 	}
 }
 
-// default_profile gilt für keinen Client: Er darf nur, was ihm selbst gegeben ist.
+// default_profile applies to no client: it may only do what it was given itself.
 func TestDefaultProfileReachesNoClient(t *testing.T) {
 	m, _, err := merged(t, "providers: { github: {} }\ndefault_profile: open\nprofiles: { open: { allow: ['*'] } }")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if at(m, "agents|bot|inherit_default") != false {
-		t.Error("default_profile gälte auch für den Client")
+		t.Error("default_profile would apply to the client")
 	}
-	// Eine Sperre, die schon dasteht, kommt nicht doppelt.
+	// A block that is already there is not added twice.
 	m, _, _ = merged(t, "agents: { bot: { deny: [airlock/ask_user, x/y] } }")
 	if got, _ := json.Marshal(at(m, "agents|bot|deny")); string(got) != `["airlock/ask_user","x/y","airlock/request_approval","airlock/await_approval"]` {
 		t.Errorf("%s", got)
@@ -152,12 +152,32 @@ func TestPlainSecretIsOnlyANote(t *testing.T) {
 	}
 }
 
-// _meta vom Agenten und die Umgebung des Gateways bleiben zu, außer der Nutzer öffnet sie.
+// _meta from the agent and the environment of the gateway stay closed unless the user opens them.
 func TestHiddenByDefault(t *testing.T) {
 	m, _, _ := merged(t, "providers: { a: { type: http, url: 'http://a:1/mcp' }, b: { type: http, url: 'http://b:1/mcp', forward_meta: true }, c: { type: builtin } }\nclis: { x: { commands: {} }, y: { inherit_env: true } }\nagents: { bot: {} }")
 	for path, want := range map[string]any{"providers|a|forward_meta": false, "providers|b|forward_meta": true, "clis|x|inherit_env": false, "clis|y|inherit_env": true, "providers|c|forward_meta": nil, "providers|airlock|forward_meta": nil} {
 		if got := at(m, path); got != want {
 			t.Errorf("%s = %v", path, got)
+		}
+	}
+}
+
+// A block written as text instead of a list must never vanish: Airlock would only see Warden's own entries.
+func TestDenyMustBeAList(t *testing.T) {
+	for _, bad := range []string{`"github/delete_repo"`, `github:elevated`, `{ github: true }`, `true`, `0`} {
+		_, _, err := merged(t, "agents: { bot: { allow: [\"github/*\"], deny: "+bad+" } }")
+		if err == nil || !strings.Contains(err.Error(), "agents.bot.deny") {
+			t.Errorf("deny: %s: got %v, want an error that names agents.bot.deny", bad, err)
+		}
+	}
+	for _, good := range []string{`[github/delete_repo]`, `[]`, ``} {
+		m, _, err := merged(t, "agents:\n  bot:\n    allow: [\"github/*\"]\n    deny: "+good+"\n")
+		if err != nil {
+			t.Fatalf("deny: %s: %v", good, err)
+		}
+		deny, _ := at(m, "agents|bot|deny").([]any)
+		if want := len(closedBuiltins) + strings.Count(good, "/"); len(deny) != want {
+			t.Errorf("deny: %s: %v, want %d entries", good, deny, want)
 		}
 	}
 }

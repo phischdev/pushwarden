@@ -7,7 +7,7 @@ import (
 	"github.com/phischdev/pushwarden/internal/airlock"
 )
 
-// Worte für Regeln über Listen von Knoten. Freigaben an einer Anfrage beschreiben view.go und rules.go.
+// Words for rules over lists of nodes. Approvals made from a request are described by rule_text.go and rules.go.
 
 func whoName(n airlock.Node) string {
 	switch n.Kind {
@@ -37,7 +37,7 @@ func whatName(n airlock.Node, deny bool) string {
 	return short(pathText(n.Display()), nameLimit)
 }
 
-// includedText: „ (including read and write)“, wenn eine Freigabe auf einem Knoten über includes mehr einschließt.
+// includedText: “ (including read and write)” if an approval on a node covers more through includes.
 func includedText(g airlock.Rule) string {
 	if g.Deny {
 		return ""
@@ -100,7 +100,7 @@ func whatCrumbs(nodes []airlock.Node) []crumbView {
 	return out
 }
 
-// ruleAgent und ruleTool: kurz fürs Protokoll.
+// ruleAgent and ruleTool: short forms for the log.
 func ruleAgent(g airlock.Rule) string {
 	if g.AgentID != "" {
 		return g.AgentID

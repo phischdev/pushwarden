@@ -14,10 +14,10 @@ import (
 	"github.com/phischdev/pushwarden/internal/store"
 )
 
-// auditStub antwortet wie Airlock mit dem Patch „audit-seiten“.
+// auditStub answers like Airlock with the audit patches.
 type auditStub struct {
 	*fakeAirlock
-	rows   []airlock.AuditRow // älteste zuerst, IDs lückenlos ab 1
+	rows   []airlock.AuditRow // oldest first, IDs without gaps from 1
 	asks   int
 	lookup int
 }
@@ -46,8 +46,8 @@ func (s *auditStub) AuditCalls(_ context.Context, ids []string) ([]airlock.Audit
 	return out, nil
 }
 
-// randomLog: mehrere Agenten gleichzeitig, schnelle Folgen, Anfragen mit sehr langer Wartezeit, Aufrufe ohne
-// Anfang, Zeilen ohne RequestID, dazu Entscheidungen und Ereignisse.
+// randomLog: several agents at once, fast runs, requests with very long waits, calls without a start, rows without
+// a RequestID, plus decisions and events.
 func randomLog(r *rand.Rand, calls int) ([]airlock.AuditRow, []store.LogEntry) {
 	type line struct {
 		ms  int64
@@ -61,7 +61,7 @@ func randomLog(r *rand.Rand, calls int) ([]airlock.AuditRow, []store.LogEntry) {
 		agent := []string{"agent-a", "claude-laptop", "codex"}[r.IntN(3)]
 		n := 1
 		if r.IntN(12) == 0 {
-			n = 3 + r.IntN(40) // eine Folge
+			n = 3 + r.IntN(40) // a run
 		}
 		good := r.IntN(2) == 0
 		for j := range n {
@@ -78,7 +78,7 @@ func randomLog(r *rand.Rand, calls int) ([]airlock.AuditRow, []store.LogEntry) {
 			case n > 1 || k < 30:
 				add(0, "received")
 				add(1, "denied")
-			case k < 34: // wartet lange auf den Nutzer
+			case k < 34: // waits long for the user
 				wait := int64(5 + r.IntN(3_000_000))
 				add(0, "received")
 				add(1, "hitl_pending")
@@ -87,9 +87,9 @@ func randomLog(r *rand.Rand, calls int) ([]airlock.AuditRow, []store.LogEntry) {
 				add(wait+50, "success")
 				log = append(log, store.LogEntry{RequestID: "p" + id, At: at(ms + wait - 5), Agent: agent, Tool: fmt.Sprintf("tv/read:t%d", i%4), SessionID: "s", Level: "once", Result: "approved"})
 			case k < 36:
-				add(0, "received") // hängt noch
+				add(0, "received") // still waiting
 			case k < 38:
-				add(0, "dispatched") // ohne Anfang
+				add(0, "dispatched") // no start
 				add(int64(r.IntN(100000)), "error")
 			default:
 				id = ""
@@ -125,14 +125,14 @@ func readAll(t *testing.T, p pager, src ActivitySource, q activityQuery, log []s
 		}
 		next, ok := parseCursor(got.Next)
 		if !ok || next.ID > q.Before.ID || next.At > q.Before.At || next == q.Before || pages > 5000 {
-			t.Fatalf("kommt nicht voran: %v nach %v", next, q.Before)
+			t.Fatalf("makes no progress: %v after %v", next, q.Before)
 		}
 		q.Before = next
 	}
 }
 
-// Seite für Seite gelesen muss genau dasselbe dastehen wie in einem Stück: nichts fehlt, nichts doppelt, keine
-// Folge zerrissen, jedes Ergebnis fertig, auch wenn es tausende Zeilen weiter oben steht.
+// Read page by page, the log must be exactly the same as in one piece: nothing missing, nothing twice, no run torn
+// apart, every outcome final, even if it is thousands of rows further up.
 func TestPagesEqualTheWholeLog(t *testing.T) {
 	everything := pager{items: 1 << 30, chunk: 1 << 20, budget: 1 << 30}
 	for seed := range uint64(15) {
@@ -146,7 +146,7 @@ func TestPagesEqualTheWholeLog(t *testing.T) {
 				p := pager{items: 1 + r.IntN(30), chunk: 5 + r.IntN(60), budget: 1 << 20}
 				got, pages := readAll(t, p, src, q, log)
 				if a, b := asJSON(t, got), asJSON(t, want); a != b {
-					t.Fatalf("seed %d, %+v, %+v, %d Seiten:\n%s", seed, q, p, pages, firstDiff(a, b))
+					t.Fatalf("seed %d, %+v, %+v, %d pages:\n%s", seed, q, p, pages, firstDiff(a, b))
 				}
 				for _, v := range got {
 					if v.Burst == nil {
@@ -155,7 +155,7 @@ func TestPagesEqualTheWholeLog(t *testing.T) {
 					from, _ := parseCursor(v.Burst.From)
 					open, err := p.page(t.Context(), src, activityQuery{Kind: q.Kind, You: q.You, Words: q.Words, Before: from, Burst: v.ID}, log, nil)
 					if err != nil || len(open.Items) != v.Burst.Count {
-						t.Fatalf("seed %d: aufgeklappt %d von %d, %v", seed, len(open.Items), v.Burst.Count, err)
+						t.Fatalf("seed %d: unfolded %d of %d, %v", seed, len(open.Items), v.Burst.Count, err)
 					}
 				}
 			}
@@ -163,7 +163,7 @@ func TestPagesEqualTheWholeLog(t *testing.T) {
 	}
 }
 
-// Mit knappem Budget darf eine Folge geteilt werden und eine Seite leer sein, verlieren darf sie trotzdem nichts.
+// With a tight budget a run may be split and a page may be empty, but nothing may be lost.
 func TestTightBudgetLosesNothing(t *testing.T) {
 	count := func(items []activityView) (n int) {
 		for _, v := range items {
@@ -181,13 +181,13 @@ func TestTightBudgetLosesNothing(t *testing.T) {
 			want, _ := readAll(t, pager{items: 1 << 30, chunk: 1 << 20, budget: 1 << 30}, src, q, log)
 			got, _ := readAll(t, pager{items: 20, chunk: 10, budget: 30}, src, q, log)
 			if count(got) != count(want) {
-				t.Fatalf("seed %d %+v: %d statt %d", seed, q, count(got), count(want))
+				t.Fatalf("seed %d %+v: %d, want %d", seed, q, count(got), count(want))
 			}
 		}
 	}
 }
 
-// Was oben dazukommt, während jemand nach unten scrollt, verschiebt die nächste Seite nicht.
+// Calls that arrive at the top while somebody scrolls down do not shift the next page.
 func TestNewCallsDoNotShiftPages(t *testing.T) {
 	rows, log := randomLog(rand.New(rand.NewPCG(7, 7)), 300)
 	old := &auditStub{rows: rows[:len(rows)-200]}
@@ -205,15 +205,15 @@ func TestNewCallsDoNotShiftPages(t *testing.T) {
 	}
 	for _, v := range a.Items {
 		if ids[v.ID] {
-			t.Errorf("%s doppelt", v.ID)
+			t.Errorf("%s twice", v.ID)
 		}
 	}
 	if b.Items[0].ID == first.Items[0].ID {
-		t.Error("Der Test fügt oben nichts hinzu")
+		t.Error("the test adds nothing at the top")
 	}
 }
 
-// Die erste Seite liest nur ein kleines Stück, egal wie lang das Log ist.
+// The first page reads only a small part, however long the log is.
 func TestFirstPageReadsLittle(t *testing.T) {
 	src := &auditStub{}
 	for i := range 30000 {
@@ -222,13 +222,13 @@ func TestFirstPageReadsLittle(t *testing.T) {
 	}
 	got, err := defaultPager.page(t.Context(), src, activityQuery{Before: newest}, nil, nil)
 	if err != nil || len(got.Items) != 50 || src.asks != 1 || src.lookup != 0 || got.Next == "" {
-		t.Errorf("%d Einträge, %d Anfragen, %d nachgeschlagen, %v", len(got.Items), src.asks, src.lookup, err)
+		t.Errorf("%d entries, %d requests, %d looked up, %v", len(got.Items), src.asks, src.lookup, err)
 	}
-	// Eine Suche ohne Treffer hört nach dem Budget auf und sagt, wie weit sie kam.
+	// A search without hits stops after the budget and says how far it got.
 	src.asks = 0
-	got, err = defaultPager.page(t.Context(), src, activityQuery{Before: newest, Words: []string{"nirgends"}}, nil, nil)
+	got, err = defaultPager.page(t.Context(), src, activityQuery{Before: newest, Words: []string{"nowhere"}}, nil, nil)
 	if err != nil || len(got.Items) != 0 || got.Next == "" || got.Since == nil || src.asks > 6 {
-		t.Errorf("%+v, %d Anfragen, %v", got, src.asks, err)
+		t.Errorf("%+v, %d requests, %v", got, src.asks, err)
 	}
 }
 
@@ -241,7 +241,7 @@ func TestActivityRoute(t *testing.T) {
 		t.Fatalf("%d, %q", len(p.Items), p.Next)
 	}
 	if more := parse[activityPage](t, s.b.want(200, "GET", "/api/activity?before="+p.Next, "")); len(more.Items) == 0 || more.Items[0].ID == p.Items[0].ID {
-		t.Error("zweite Seite")
+		t.Error("second page")
 	}
 	for _, bad := range []string{"x", "1", "-1-5", "5--1", "9007199254740992-1", "1-2-3"} {
 		if w := s.b.do("GET", "/api/activity?before="+bad, nil); w.Code != 400 {
@@ -265,5 +265,5 @@ func firstDiff(a, b string) string {
 		i++
 	}
 	cut := func(s string) string { return s[min(len(s), max(0, i-300)):min(len(s), i+200)] }
-	return cut(a) + "\n───── statt ─────\n" + cut(b)
+	return cut(a) + "\n───── want ─────\n" + cut(b)
 }

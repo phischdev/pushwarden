@@ -4,16 +4,15 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/phischdev/pushwarden/internal/airlock"
 )
 
-// Wen und was eine Regel trifft, und wo eine Sperre eine Freigabe schneidet. Das steht nur hier. Eine Sperre gewinnt
-// immer, darum ist das der einzige mögliche Konflikt.
+// Who and what a rule applies to, and where a block cuts into an approval. This logic lives only here. A block
+// always wins, so that is the only possible conflict.
 
-// unit: ein Client oder eine einzelne Sitzung davon.
+// unit: a client or a single session of it.
 type unit struct{ agent, session string }
 
 func unitsOf(r airlock.Rule, p airlock.Policy) []unit {
@@ -40,9 +39,9 @@ func unitsOf(r airlock.Rule, p airlock.Policy) []unit {
 	return out
 }
 
-// covers: Der Knoten trifft dieses Werkzeug. Eine Freigabe auf einer Ebene folgt includes, eine Sperre nicht (Airlock
-// rechnet genauso, airlock.Policy.Covers). Für „call“ (nur genau dieser Aufruf) und „tier“ lässt sich das nicht am
-// Werkzeug ablesen; als Sperre zählen sie hier nicht.
+// covers: the node applies to this tool. An approval on a level follows includes, a block does not (Airlock
+// computes it the same way, airlock.Policy.Covers). For “call” (only this exact call) and “tier” the tool alone
+// cannot tell; as blocks they do not count here.
 func covers(p airlock.Policy, n airlock.Node, t airlock.PolicyTool, deny bool) bool {
 	switch n.Kind {
 	case "everything":
@@ -61,24 +60,24 @@ func hits(p airlock.Policy, what []airlock.Node, t airlock.PolicyTool, deny bool
 	return slices.ContainsFunc(what, func(n airlock.Node) bool { return covers(p, n, t, deny) })
 }
 
-// concerns: Die Regel gilt für den Client oder eine seiner Sitzungen.
+// concerns: the rule applies to the client or one of its sessions.
 func concerns(r airlock.Rule, p airlock.Policy, agent string) bool {
 	return slices.ContainsFunc(unitsOf(r, p), func(u unit) bool { return u.agent == agent })
 }
 
-// pausing: Die Regel sperrt den ganzen Client.
+// pausing: the rule blocks the whole client.
 func pausing(r airlock.Rule, p airlock.Policy, agent string) bool {
 	return r.Deny && slices.ContainsFunc(r.What, func(n airlock.Node) bool { return n.Kind == "everything" }) && slices.Contains(unitsOf(r, p), unit{agent: agent})
 }
 
 type clashView struct {
-	Kind string `json:"kind"` // part oder none (gar keine Wirkung)
+	Kind string `json:"kind"` // part or none (no effect at all)
 	Text string `json:"text"`
-	// Rule: die erste Sperre, die dahintersteckt; leer, wenn es die Konfiguration ist.
+	// Rule: the first block behind it; empty if it is the configuration.
 	Rule string `json:"rule,omitempty"`
 }
 
-// clash: was von einer Freigabe übrig bleibt. Werkzeuge, die ein Client gar nicht hat, zählen nicht mit.
+// clash: what is left of an approval. Tools a client does not have do not count.
 func clash(units []unit, what []airlock.Node, rules []airlock.Rule, p airlock.Policy) *clashView {
 	type block struct {
 		airlock.Rule
@@ -92,13 +91,13 @@ func clash(units []unit, what []airlock.Node, rules []airlock.Rule, p airlock.Po
 	}
 	calls := what
 	onlyCalls := !slices.ContainsFunc(what, func(n airlock.Node) bool { return n.Kind != "call" })
-	// sameLogin: Die Sperre gilt genau dem Login, den diese Freigabe erlaubt.
+	// sameLogin: the block applies to exactly the login this approval allows.
 	sameLogin := func(b []airlock.Node, t airlock.PolicyTool) bool {
 		return onlyCalls && slices.ContainsFunc(b, func(n airlock.Node) bool {
 			return n.Kind == "call" && n.Name == t.Original && n.Login != (airlock.Login{}) && slices.Contains(calls, n)
 		})
 	}
-	// Auch eine Freigabe für genau einen Aufruf hängt an ihrem Werkzeug.
+	// An approval for one exact call also depends on its tool.
 	what = slices.Clone(what)
 	for i := range what {
 		if what[i].Kind == "call" {
@@ -133,7 +132,7 @@ func clash(units []unit, what []airlock.Node, rules []airlock.Rule, p airlock.Po
 					if by == "" {
 						by = b.ID
 					}
-					// Eine Sperre für eine einzelne Sitzung nimmt dem Client nur diese.
+					// A block for a single session takes only that session from the client.
 					whole = whole || x.session == "" || x.session == u.session
 				}
 			}
@@ -155,8 +154,8 @@ func clash(units []unit, what []airlock.Node, rules []airlock.Rule, p airlock.Po
 	return v
 }
 
-// reachOf: clash für eine Freigabe aus Warden. Manche Werkzeuge gibt Airlock nur Aufruf für Aufruf frei (Logins). Eine
-// breitere Regel wirkt dort nicht, also darf sie auch nicht so aussehen.
+// reachOf: clash for an approval from Warden. Airlock approves some tools only call by call (logins). A broader
+// rule has no effect there, so it must not look as if it had.
 func reachOf(g airlock.Rule, rules []airlock.Rule, p airlock.Policy) *clashView {
 	units := unitsOf(g, p)
 	if slices.ContainsFunc(g.What, func(n airlock.Node) bool { return n.Kind == "call" }) {
@@ -180,43 +179,30 @@ func reachOf(g airlock.Rule, rules []airlock.Rule, p airlock.Policy) *clashView 
 	return &clashView{Kind: "part", Text: "Still asks you: " + listed(cover(policyTree(p, nil), nil, asks))}
 }
 
-// listed nennt höchstens zwei Ebenen, der Rest ist eine Zahl.
-func listed(paths [][]string) string {
+// listed names at most two levels; the rest is a number.
+func listed(levels []covered) string {
 	const show = 2
 	var out []string
-	for _, path := range paths[:min(show, len(paths))] {
-		out = append(out, strings.Join(path, " › "))
+	for _, c := range levels[:min(show, len(levels))] {
+		out = append(out, strings.Join(c.path, " › "))
 	}
 	s := strings.Join(out, ", ")
-	if n := len(paths) - show; n > 0 {
+	if n := len(levels) - show; n > 0 {
 		s += " and " + plural(n, "more", "more")
 	}
 	return s
 }
 
-// policyCache: „Active“ fragt alle paar Sekunden, Airlock rechnet an der Policy aber spürbar. Sie ändert sich nur mit
-// der Konfiguration.
-type policyCache struct {
-	mu sync.Mutex
-	at time.Time
-	p  airlock.Policy
-}
-
+// policyAge: the Rules tab asks every few seconds, but computing the policy costs Airlock noticeable time. It only
+// changes with the configuration.
 const policyAge = time.Minute
 
 type policySource interface {
 	Policy(ctx context.Context) (airlock.Policy, error)
 }
 
+type policyCache struct{ sharedCache[airlock.Policy] }
+
 func (c *policyCache) get(ctx context.Context, src policySource, now time.Time) (airlock.Policy, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.at.IsZero() && now.Sub(c.at) < policyAge {
-		return c.p, nil
-	}
-	p, err := src.Policy(ctx)
-	if err == nil {
-		c.p, c.at = p, now
-	}
-	return p, err
+	return c.sharedCache.get(ctx, "", now, func(age time.Duration) bool { return age < policyAge }, src.Policy)
 }

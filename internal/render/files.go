@@ -14,74 +14,53 @@ import (
 	"strings"
 )
 
-// Options: woher render liest und wohin es schreibt.
+// Options says where render reads from and writes to.
 type Options struct {
 	Input string // warden.yaml
-	// Airlock: airlock.yaml des Nutzers, Airlocks eigenes Format, vor allem die Provider. Wird nur gelesen.
+	// Airlock is the user's airlock.yaml in Airlock's own format. It is only read.
 	Airlock string
-	Hashes  string // clients.json: Client -> SHA-256 seines Tokens. Fehlt eine Datei, hat noch kein Client einen Token.
-	Secret  string // Management-Geheimnis; wird angelegt, wenn es fehlt
-	// SessionKey: Schlüssel für Airlocks Session-IDs; wird angelegt, wenn er fehlt. Leer heißt: session-id-key neben Secret.
+	Hashes  string // clients.json: client -> SHA-256 of its token. A missing file means that no client has a token yet.
+	Secret  string // management secret; created if the file is missing
+	// SessionKey is the key for Airlock's session ids; created if the file is missing. Empty means session-id-key next to
+	// Secret.
 	SessionKey string
-	Output     string // die erzeugte Konfiguration für Airlock
-	// Tools: Airlocks Antwort auf GET /admin/tools als Datei, nur für den Entwurf von „warden tools“.
+	Output     string // the generated configuration for Airlock
+	// Tools is a file with Airlock's answer to GET /admin/tools, only for the draft of "warden tools".
 	Tools string
-	// OutputOwner: Besitzer von airlock.yaml (der Gateway). Gesetzt heißt: nur lesbar für ihn (0400).
+	// OutputOwner owns Output (the gateway). If set, only the owner can read the file (0400).
 	OutputOwner Owner
-	// SecretCopy: das Geheimnis noch einmal für die App, mit eigenem Besitzer.
+	// SecretCopy is a second copy of the secret for the app, with an owner of its own.
 	SecretCopy      string
 	SecretCopyOwner Owner
-	// Data: Datenverzeichnis des Gateways (Audit-Log, Regeln). Bekommt DataOwner, nur für ihn.
+	// Data is the gateway's data directory (audit log, rules). It is given to DataOwner alone.
 	Data      string
 	DataOwner Owner
-	// Draft: nur einen Entwurf hierhin schreiben, zum Prüfen mit Airlock. Sonst wird nichts angefasst.
+	// Draft: write only a draft to this place, for a check by Airlock, and touch nothing else.
 	Draft string
 }
 
-// Result: was render getan hat. Missing: Clients ohne Token, sie können sich noch nicht anmelden.
+// Result says what render did.
 type Result struct {
-	// Refs: Namen aus secrets.env, die die Konfiguration braucht (nur bei Draft).
+	// Refs are the names from secrets.env that the configuration needs (only with Draft).
 	Refs    []string
 	Changed bool
+	// Missing are clients without a token. They cannot sign in yet.
 	Missing []string
 	Config  *Config
 }
 
-// Run liest alles ein, rechnet und schreibt airlock.yaml nur, wenn sich etwas ändert, und dann atomar.
+// Run reads everything, builds the configuration and writes it only if it changed.
 func Run(o Options) (Result, error) {
 	for _, out := range []string{o.Output, o.Draft} {
 		if out != "" && samePath(o.Airlock, out) {
 			return Result{}, &Error{o.Airlock + " is your own file, write the generated one somewhere else (-output)"}
 		}
 	}
-	doc, err := Load(o.Input)
+	c, user, err := readConfig(o)
 	if err != nil {
 		return Result{}, err
 	}
-	c, err := parse(doc)
-	if err != nil {
-		return Result{}, err
-	}
-	user, err := readAirlock(o.Airlock)
-	if err != nil {
-		return Result{}, err
-	}
-	if err := c.readAgents(user); err != nil {
-		return Result{}, err
-	}
-	// Erst prüfen, dann Dateien anlegen.
-	if _, err := c.airlockConfig(user, nil, secrets{}); err != nil {
-		return Result{}, err
-	}
-	c.Notes = append(c.Notes, c.airlockNotes(user)...)
-	secret, err := secretAt(o.Secret)
-	if err != nil {
-		return Result{}, err
-	}
-	if o.SessionKey == "" {
-		o.SessionKey = filepath.Join(filepath.Dir(o.Secret), "session-id-key")
-	}
-	sessionKey, err := secretAt(o.SessionKey)
+	secret, err := readSecrets(o)
 	if err != nil {
 		return Result{}, err
 	}
@@ -93,14 +72,14 @@ func Run(o Options) (Result, error) {
 	for _, name := range c.Clients {
 		if hashes[name] == "" {
 			missing = append(missing, name)
-			hashes[name] = placeholderHash(name, secret)
+			hashes[name] = placeholderHash(name, secret.management)
 		}
 	}
-	cfg, err := c.airlockConfig(user, hashes, secrets{secret, sessionKey})
+	cfg, err := c.airlockConfig(user, hashes, secret)
 	if err != nil {
 		return Result{}, err
 	}
-	text, err := json.MarshalIndent(cfg, "", " ") // JSON ist gültiges YAML
+	text, err := json.MarshalIndent(cfg, "", " ") // JSON is valid YAML
 	if err != nil {
 		return Result{}, err
 	}
@@ -110,34 +89,74 @@ func Run(o Options) (Result, error) {
 		res.Refs = Refs(text)
 		return res, writeAtomic(o.Draft, text, 0o400)
 	}
-	// Das Audit-Log enthält Argumente: nur für den Gateway.
+	res.Changed, err = writeAll(o, text, secret.management)
+	return res, err
+}
+
+// readConfig reads and checks both files of the user. It creates nothing, so wrong input leaves no files behind.
+func readConfig(o Options) (*Config, *value, error) {
+	doc, err := Load(o.Input)
+	if err != nil {
+		return nil, nil, err
+	}
+	c, err := parse(doc)
+	if err != nil {
+		return nil, nil, err
+	}
+	user, err := readAirlock(o.Airlock)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := c.readAgents(user); err != nil {
+		return nil, nil, err
+	}
+	if _, err := c.airlockConfig(user, nil, secrets{}); err != nil {
+		return nil, nil, err
+	}
+	c.Notes = append(c.Notes, c.airlockNotes(user)...)
+	return c, user, nil
+}
+
+func readSecrets(o Options) (secrets, error) {
+	management, err := secretAt(o.Secret)
+	if err != nil {
+		return secrets{}, err
+	}
+	if o.SessionKey == "" {
+		o.SessionKey = filepath.Join(filepath.Dir(o.Secret), "session-id-key")
+	}
+	sessionKey, err := secretAt(o.SessionKey)
+	return secrets{management, sessionKey}, err
+}
+
+// writeAll writes the configuration and the copy of the secret, each only if its content changed. It reports whether the
+// configuration changed.
+func writeAll(o Options, text []byte, secret string) (changed bool, err error) {
+	// The audit log contains arguments of calls, so only the gateway may read it.
 	if err := claim(o.Data, o.DataOwner); err != nil {
-		return res, err
+		return false, err
 	}
 	mode := fs.FileMode(0o600)
 	if o.OutputOwner.set() {
 		mode = 0o400
 	}
 	if old, err := os.ReadFile(o.Output); err != nil || !bytes.Equal(old, text) {
-		res.Changed = true
+		changed = true
 		if err := writeOwned(o.Output, text, mode, o.OutputOwner); err != nil {
-			return res, err
+			return changed, err
 		}
 	}
-	if o.SecretCopy != "" {
-		if old, err := os.ReadFile(o.SecretCopy); err != nil || string(old) != secret {
-			if err := writeOwned(o.SecretCopy, []byte(secret), 0o400, o.SecretCopyOwner); err != nil {
-				return res, err
-			}
-		}
+	if o.SecretCopy == "" {
+		return changed, nil
 	}
-	return res, nil
+	if old, err := os.ReadFile(o.SecretCopy); err != nil || string(old) != secret {
+		return changed, writeOwned(o.SecretCopy, []byte(secret), 0o400, o.SecretCopyOwner)
+	}
+	return changed, nil
 }
 
-// Load liest warden.yaml. Dienste, Ebenen und Agenten stehen in airlock.yaml; warden.d gibt es nicht mehr.
-func Load(input string) (*value, error) { return readFile(input) }
-
-func readFile(name string) (*value, error) { return readWith(name, decode) }
+// Load reads warden.yaml.
+func Load(input string) (*value, error) { return readWith(input, decode) }
 
 func readWith(name string, decode func(io.Reader) (*value, error)) (*value, error) {
 	f, err := os.Open(name)
@@ -158,10 +177,16 @@ func readWith(name string, decode func(io.Reader) (*value, error)) (*value, erro
 	return v, nil
 }
 
+// secretAt reads a secret and creates it if the file is missing. An empty file is an error: an empty secret would protect
+// nothing, and replacing the file could cut off a service that already uses another one.
 func secretAt(name string) (string, error) {
 	raw, err := os.ReadFile(name)
 	if err == nil {
-		return string(bytes.TrimSpace(raw)), nil
+		s := string(bytes.TrimSpace(raw))
+		if s == "" {
+			return "", &Error{name + " is empty; delete it and a new secret is created"}
+		}
+		return s, nil
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
@@ -172,13 +197,13 @@ func secretAt(name string) (string, error) {
 	return s, writeAtomic(name, []byte(s), 0o400)
 }
 
-// writeAtomic: erst eine Datei daneben vollständig schreiben, dann umbenennen. Wer mitliest, sieht die alte oder die
-// neue Fassung, nie eine halbe.
+// writeAtomic writes a file next to the target and renames it. A reader sees the old or the new version, never half of
+// one.
 func writeAtomic(name string, data []byte, mode fs.FileMode) error {
 	return writeOwned(name, data, mode, Owner{})
 }
 
-// writeOwned: wie writeAtomic, und die Zwischendatei bekommt ihren Besitzer, bevor sie sichtbar wird.
+// writeOwned is writeAtomic with an owner, set before the file appears under its name.
 func writeOwned(name string, data []byte, mode fs.FileMode, owner Owner) error {
 	f, err := os.CreateTemp(filepath.Dir(name), "."+filepath.Base(name)+".*")
 	if err != nil {

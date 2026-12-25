@@ -48,18 +48,18 @@ func TestServeLimitsConnections(t *testing.T) {
 		defer conns[i].Close()
 	}
 	if get(url, 500*time.Millisecond) == nil {
-		t.Fatal("Verbindung über der Grenze bedient")
+		t.Fatal("served a connection above the limit")
 	}
 	for _, c := range conns[:10] {
 		c.Close()
 	}
 	if err := get(url, 5*time.Second); err != nil {
-		t.Fatal("freier Platz nicht genutzt:", err)
+		t.Fatal("free slot not used:", err)
 	}
 }
 
-// Ein Ereignisstrom belegt seinen Platz dauerhaft und muss trotz voller Grenze weiterlaufen, auch
-// mit den Fristen, die http.ResponseController je Verbindung setzt.
+// An event stream keeps its slot for good and must go on although the limit is reached, also with the deadlines that
+// http.ResponseController sets per connection.
 func TestLimitKeepsStreamsAlive(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -67,7 +67,7 @@ func TestLimitKeepsStreamsAlive(t *testing.T) {
 	}
 	next := make(chan int)
 	srv := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/strom" {
+		if r.URL.Path != "/stream" {
 			return
 		}
 		rc := http.NewResponseController(w)
@@ -92,7 +92,7 @@ func TestLimitKeepsStreamsAlive(t *testing.T) {
 	base := "http://" + ln.Addr().String()
 	var streams []*http.Response
 	for range 2 {
-		resp, err := http.Get(base + "/strom")
+		resp, err := http.Get(base + "/stream")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -100,7 +100,7 @@ func TestLimitKeepsStreamsAlive(t *testing.T) {
 		streams = append(streams, resp)
 	}
 	if get(base+"/", 200*time.Millisecond) == nil {
-		t.Fatal("dritte Verbindung bedient")
+		t.Fatal("served a third connection")
 	}
 	lines := make(chan string, 4)
 	for _, s := range streams {
@@ -116,7 +116,7 @@ func TestLimitKeepsStreamsAlive(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
-	// Auch bei voller Grenze muss sich der Dienst beenden lassen.
+	// The service must be able to stop although the limit is reached.
 	srv.Close()
 	select {
 	case err := <-done:
@@ -124,6 +124,6 @@ func TestLimitKeepsStreamsAlive(t *testing.T) {
 			t.Fatal(err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("Accept hängt nach Close")
+		t.Fatal("Accept hangs after Close")
 	}
 }

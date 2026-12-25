@@ -7,18 +7,18 @@ import (
 	"github.com/phischdev/pushwarden/internal/airlock"
 )
 
-// maxShown begrenzt die Liste, damit eine Flut weder Handy noch Server lähmt.
+// maxShown limits the list, so a flood cannot cripple the phone or the server.
 const maxShown = 50
 
-// selection wählt, welche offenen Anfragen die Seite zeigt, für alle Geräte gleich. Einmal Gezeigtes
-// bleibt, solange es offen ist: Sonst wechselte die Liste unter dem Finger.
+// selection picks which open requests the page shows, the same for all devices. What was shown stays while it is
+// open, or the list would change under the finger.
 type selection struct {
 	mu            sync.Mutex
 	started, done uint64
 	shown         map[string]bool
 }
 
-// begin gehört vor den Abruf der offenen Anfragen und ordnet dessen Antwort zeitlich ein.
+// begin belongs before fetching the open requests and puts that answer in order.
 func (s *selection) begin() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -26,9 +26,9 @@ func (s *selection) begin() uint64 {
 	return s.started
 }
 
-// pick liefert die gezeigten Anfragen in der Reihenfolge von reqs (älteste zuerst). Freie Plätze gehen
-// reihum an den Agenten mit den wenigsten. Ein Agent bekommt höchstens viermal so viele Plätze, wie noch
-// frei sind (allein also 40): Wer nach einer Flut kommt, findet so immer noch einen.
+// pick returns the shown requests in the order of reqs (oldest first). Free slots go in turn to the agent with the
+// fewest. An agent gets at most four times as many slots as are still free (40 if alone), so whoever comes after a
+// flood still finds one.
 func (s *selection) pick(turn uint64, reqs []airlock.Request) []airlock.Request {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -61,7 +61,7 @@ func (s *selection) pick(turn uint64, reqs []airlock.Request) []airlock.Request 
 		queues[best] = queues[best][1:]
 		count[best]++
 	}
-	// Eine überholte Antwort kennt neuere Anfragen nicht und darf sie nicht aus der Auswahl werfen.
+	// An overtaken answer does not know newer requests and must not drop them from the selection.
 	if turn > s.done {
 		s.done, s.shown = turn, shown
 	}

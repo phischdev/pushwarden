@@ -12,21 +12,21 @@ import (
 	"github.com/phischdev/pushwarden/internal/airlock"
 )
 
-// Config wird einmal beim Start geladen und danach nicht verändert.
+// Config is loaded once at the start and does not change afterwards.
 type Config struct {
-	// CallGrants erlaubt "session" und "15m"; Airlock 0.4.1 kann den Umfang "call" noch nicht.
+	// CallGrants allows "session" and "15m"; Airlock 0.4.1 does not know the scope "call" yet.
 	CallGrants bool
-	// Rules: Regel-Stufen aus drei Achsen (Für, Was, Dauer; freigeben und sperren). Braucht Airlock mit den
-	// Warden-Patches grant-this-call und deny-grants, deshalb abschaltbar (WARDEN_RULES).
+	// Rules: rule levels with three axes (who, what, how long; allow and block). Needs Airlock with the Warden
+	// patches grant-this-call and deny-grants, so it can be switched off (WARDEN_RULES).
 	Rules bool
-	// Harmless: exakte Werkzeugnamen, für die "tool15m" erlaubt ist.
+	// Harmless: exact tool names that may use "tool15m".
 	Harmless map[string]struct{}
-	// Now ist nur für Tests; leer heißt time.Now.
+	// Now is only for tests; empty means time.Now.
 	Now func() time.Time
 }
 
-// LoadConfig prüft die Werte von WARDEN_CALL_GRANTS und WARDEN_HARMLESS_FILE (leer = nicht gesetzt).
-// Jeder Fehler muss den Start abbrechen.
+// LoadConfig checks the values of WARDEN_CALL_GRANTS and WARDEN_HARMLESS_FILE (empty = not set). Every error
+// must stop the start.
 func LoadConfig(callGrants, harmlessFile string) (Config, error) {
 	var c Config
 	switch callGrants {
@@ -34,7 +34,7 @@ func LoadConfig(callGrants, harmlessFile string) (Config, error) {
 	case "true":
 		c.CallGrants = true
 	default:
-		return Config{}, fmt.Errorf("WARDEN_CALL_GRANTS: nur true oder false, nicht %q", callGrants)
+		return Config{}, fmt.Errorf("WARDEN_CALL_GRANTS: only true or false, not %q", callGrants)
 	}
 	if harmlessFile == "" {
 		return c, nil
@@ -50,7 +50,8 @@ func LoadConfig(callGrants, harmlessFile string) (Config, error) {
 	return c, nil
 }
 
-// ParseSwitch liest einen Schalter wie WARDEN_RULES: leer oder "false" heißt aus, "true" an, sonst Fehler.
+// ParseSwitch reads a switch such as WARDEN_RULES: empty or "false" is off, "true" is on, anything else is an
+// error.
 func ParseSwitch(name, v string) (bool, error) {
 	switch v {
 	case "", "false":
@@ -58,7 +59,7 @@ func ParseSwitch(name, v string) (bool, error) {
 	case "true":
 		return true, nil
 	}
-	return false, fmt.Errorf("%s: nur true oder false, nicht %q", name, v)
+	return false, fmt.Errorf("%s: only true or false, not %q", name, v)
 }
 
 func parseHarmless(r io.Reader) (map[string]struct{}, error) {
@@ -70,14 +71,14 @@ func parseHarmless(r io.Reader) (map[string]struct{}, error) {
 			continue
 		}
 		if strings.ContainsAny(name, "*?[]{}") {
-			return nil, fmt.Errorf("Zeile %d: Muster sind nicht erlaubt: %q", n, name)
+			return nil, fmt.Errorf("line %d: patterns are not allowed: %q", n, name)
 		}
-		// Auch unsichtbare Zeichen: Der Eintrag sähe richtig aus und träfe trotzdem nie oder falsch.
+		// Invisible characters too: the entry would look right and still never match, or match the wrong tool.
 		if strings.ContainsFunc(name, func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsPrint(r) }) {
-			return nil, fmt.Errorf("Zeile %d: nur ein Werkzeugname je Zeile: %q", n, name)
+			return nil, fmt.Errorf("line %d: only one tool name per line: %q", n, name)
 		}
 		if airlock.IsLogin(name) {
-			return nil, fmt.Errorf("Zeile %d: Logins sind nie harmlos: %q", n, name)
+			return nil, fmt.Errorf("line %d: logins are never harmless: %q", n, name)
 		}
 		out[name] = struct{}{}
 	}

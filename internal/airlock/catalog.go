@@ -3,25 +3,24 @@ package airlock
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"net/http"
 )
 
-// Tool ist ein Werkzeug, wie Airlock es vom MCP-Server kennt (Originalname, nicht der Alias).
+// Tool is a tool as Airlock knows it from the MCP server (original name, not the alias).
 type Tool struct{ Name, Description string }
 
-// Health: Verbindungen von Airlock zu seinen MCP-Servern. Was hinter MCPJungle liegt, sieht Airlock nur als eine.
+// Health lists Airlock's connections to its MCP servers. Airlock sees everything behind an aggregator such as
+// MCPJungle as one.
 type Health struct {
-	Providers   map[string]string // Name -> ok, degraded, down
-	Fingerprint string            // ändert sich, wenn sich die Werkzeugliste ändert
+	Providers   map[string]string // name -> ok, degraded, down
+	Fingerprint string            // changes when the tool list changes
 }
 
-// Tools liest die ganze Liste. Die Schemas werden verworfen.
+// Tools reads the whole list. The schemas are dropped.
 func (c *Client) Tools(ctx context.Context) ([]Tool, error) {
 	var resp struct {
 		Tools []Tool `json:"tools"`
 	}
-	if err := c.getJSON(ctx, "/admin/tools", &resp); err != nil {
+	if err := c.getJSON(ctx, "/admin/tools", maxBody, &resp); err != nil {
 		return nil, err
 	}
 	return resp.Tools, nil
@@ -32,22 +31,8 @@ func (c *Client) Health(ctx context.Context) (Health, error) {
 		MCPHealth   map[string]string `json:"mcpHealth"`
 		ToolCatalog json.RawMessage   `json:"toolCatalog"`
 	}
-	if err := c.getJSON(ctx, "/health", &resp); err != nil {
+	if err := c.getJSON(ctx, "/health", maxBody, &resp); err != nil {
 		return Health{}, err
 	}
 	return Health{Providers: resp.MCPHealth, Fingerprint: string(resp.ToolCatalog)}, nil
-}
-
-func (c *Client) getJSON(ctx context.Context, path string, out any) error {
-	status, data, err := c.do(ctx, http.MethodGet, path, nil, maxBody)
-	if err != nil {
-		return err
-	}
-	if err := c.check(status, data, false); err != nil {
-		return err
-	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("%w: Antwort nicht lesbar", ErrUnavailable)
-	}
-	return nil
 }

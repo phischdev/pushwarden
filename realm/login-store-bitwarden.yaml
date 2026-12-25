@@ -1,21 +1,21 @@
-# secret-store mit Bitwardens offizieller CLI. Sie kommt nur über store-egress hinaus, und nur zu Bitwarden.
+# secret-store with Bitwarden's official CLI. It gets out through store-egress only, and there only to Bitwarden.
 services:
   secret-store:
     image: local/warden-login-bitwarden:nix
     environment:
       BACKEND: bitwarden
-      # Daten der CLI: verschlüsselter Vault und, im Klartext, der API-Key
+      # the CLI's data: the encrypted vault and, in plain text, the API key
       BW_DATA: /data/bitwarden/data.json
       HOME: /tmp
       SESSION_FILE: /session/key
       https_proxy: http://store-egress:3128
     volumes:
-      # Ordner statt Datei: nach einer neuen Einrichtung gilt der neue Schlüssel sofort
+      # a folder, not the file: after a new setup the new key counts at once
       - { type: bind, source: "@sessionDir@", target: /session, read_only: true, bind: { create_host_path: false } }
-    # jeder Aufruf der CLI arbeitet hier auf einer eigenen Kopie ihrer Daten
+    # every call of the CLI works on its own copy of its data, here
     tmpfs: ["/tmp:size=256m,mode=1777"]
     mem_limit: 1g
-    # gleich viel wie mem_limit heißt: nichts davon kommt in den Swap
+    # as much as mem_limit: none of it goes to swap
     memswap_limit: 1g
     ulimits: { core: 0 }
     networks: [store-web]

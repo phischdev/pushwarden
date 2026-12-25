@@ -11,7 +11,7 @@ Problems in Airlock itself, without our patches, belong to [Airlock](https://git
 - One maintainer, in daily use on one server. **No external audit.**
 - Large parts of the code were written with AI assistance and reviewed with it. Airlock's approval path was read, not formally verified.
 - The compose setup is new. An automated test plays through it; nobody has run it for months yet.
-- The login modules are new: tested with invented data and one real login on the author's server. Under Docker Compose they are kept apart by internal Docker networks; services on the host that listen on all addresses stay reachable from those containers, as with any Docker setup. The NixOS module also blocks that with the host firewall.
+- The login modules are new: tested with invented data and one real login on the author's server. Under Docker Compose they are kept apart by internal Docker networks; services on the host that listen on all addresses stay reachable from those containers, as with any Docker setup. The NixOS module also blocks that with the host firewall, and does not build when that firewall is off.
 
 ## Threat model
 
@@ -42,12 +42,13 @@ We assume that an **agent can be taken over**, for example by instructions hidde
 | **A claimed session** | Session names come from the agent. Anyone with the same token can use the same name and the rules made for it. |
 | **An open browser session** (login modules) | Once signed in, the agent can do whatever that account can. The gate does not see what happens in the browser. |
 | **A malicious MCP server** | It sees the arguments and can do something else than its tool says |
-| **An unlocked, signed-in device** | It can deny, revoke and read the log without a passkey. Approving still needs one. |
+| **An unlocked, signed-in device** | It can deny, revoke, sign devices out and read the log without a passkey. Approving, and adding or removing a passkey, still need one. |
 | **An agent that controls the browser you approve in** | It cannot use your finger, but it can change what you see before you use it. Approve on a device that no agent controls. |
 
 ### Known weaknesses
 
 - An approved call can be sent twice if the MCP server's error contains text such as "session not found" ([Airlock #217](https://github.com/airlock-dev/airlock/issues/217)). "Once" means one approval, not a guarantee of exactly one execution.
+- If several connections share one client name and name no session, Airlock cannot tell their calls apart. A cancelled call may then keep waiting for you, or in rare cases another call of the same client is withdrawn. Nothing runs without your approval.
 - If you set `forward_meta: true` for a server, it gets `_meta` fields from the agent that are not shown to you ([Airlock #215](https://github.com/airlock-dev/airlock/issues/215)). Off by default.
 - Airlock's dependencies had open `npm audit` findings when we reviewed the version we use. We rate them as not reachable here, without proof.
 - In the compose setup, the gateway and the app can reach the internet. The NixOS module blocks that.

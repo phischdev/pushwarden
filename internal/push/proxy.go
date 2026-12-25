@@ -15,16 +15,16 @@ import (
 )
 
 const (
-	// maxTunnels begrenzt, wie viele Verbindungen gleichzeitig offen sein dürfen.
+	// maxTunnels limits how many connections may be open at the same time.
 	maxTunnels = 32
 	tunnelIdle = 2 * time.Minute
 )
 
-// errProxy: Der Tunnel kam nicht zustande, der Push wurde also sicher nicht verschickt.
-var errProxy = errors.New("push: Ausgang hat die Verbindung nicht aufgebaut")
+// errProxy: the tunnel was not established, so the push was certainly not sent.
+var errProxy = errors.New("push: egress proxy did not open the connection")
 
-// ProxyClient erreicht die Push-Dienste nur über den Ausgang (siehe Proxy). Die Verschlüsselung geht
-// weiter bis zum Push-Dienst, der Ausgang sieht nur den Hostnamen.
+// ProxyClient reaches the push services only through the egress proxy (see Proxy). Encryption still ends at the
+// push service; the proxy sees only the host name.
 func ProxyClient(proxy *url.URL) *http.Client {
 	c := NewHTTPClient()
 	t := c.Transport.(*http.Transport)
@@ -38,8 +38,8 @@ func ProxyClient(proxy *url.URL) *http.Client {
 	return c
 }
 
-// Proxy ist der einzige Weg aus dem Warden-Netz nach draußen: nur CONNECT, nur Port 443, nur die
-// bekannten Push-Dienste und nur öffentliche Adressen.
+// Proxy is the only way out of the Warden network: only CONNECT, only port 443, only the known push services
+// and only public addresses.
 type Proxy struct {
 	resolve func(ctx context.Context, host string) ([]netip.Addr, error)
 	dial    func(ctx context.Context, addr string) (net.Conn, error)
@@ -67,12 +67,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p.slots <- struct{}{}:
 		defer func() { <-p.slots }()
 	default:
-		http.Error(w, "zu viele Verbindungen", http.StatusServiceUnavailable)
+		http.Error(w, "too many connections", http.StatusServiceUnavailable)
 		return
 	}
 	out, err := p.connect(r.Context(), host)
 	if err != nil {
-		slog.Warn("Ausgang: Push-Dienst nicht erreichbar", "host", host, "fehler", err)
+		slog.Warn("Egress proxy: push service unreachable", "host", host, "err", err)
 		http.Error(w, "unreachable", http.StatusBadGateway)
 		return
 	}
@@ -83,21 +83,21 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer in.Close()
-	// Die Zeitgrenzen des HTTP-Servers gelten sonst weiter.
+	// Otherwise the HTTP server's time limits still apply.
 	in.SetDeadline(time.Time{})
 	if _, err := io.WriteString(in, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
 		return
 	}
 	var wg sync.WaitGroup
-	// Endet eine Richtung, endet der Tunnel.
+	// When one direction ends, the tunnel ends.
 	end := func() { in.Close(); out.Close() }
 	wg.Go(func() { defer end(); pipe(out, buf.Reader, in, out) })
 	wg.Go(func() { defer end(); pipe(in, out, in, out) })
 	wg.Wait()
 }
 
-// connect löst selbst auf und wählt genau die geprüfte Adresse: Zeigte ein Name nach innen, wäre die
-// Host-Liste sonst wertlos.
+// connect resolves the name itself and dials exactly the checked address: if a name pointed inside, the host
+// list would be worthless.
 func (p *Proxy) connect(ctx context.Context, host string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
@@ -105,7 +105,7 @@ func (p *Proxy) connect(ctx context.Context, host string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = errors.New("keine öffentliche Adresse")
+	err = errors.New("no public address")
 	for _, a := range addrs {
 		if a = a.Unmap(); !public(a) {
 			continue
@@ -124,7 +124,7 @@ func public(a netip.Addr) bool {
 	return a.IsGlobalUnicast() && !a.IsPrivate() && !tailnet.Contains(a)
 }
 
-// pipe kopiert, bis die Quelle endet oder der Tunnel zu lange still ist.
+// pipe copies until the source ends or the tunnel is silent for too long.
 func pipe(dst io.Writer, src io.Reader, conns ...net.Conn) {
 	b := make([]byte, 16<<10)
 	for {
@@ -143,11 +143,11 @@ func pipe(dst io.Writer, src io.Reader, conns ...net.Conn) {
 	}
 }
 
-// ParseProxyURL: nur http://host:port, ohne Zugangsdaten.
+// ParseProxyURL accepts only http://host:port, without credentials.
 func ParseProxyURL(s string) (*url.URL, error) {
 	u, err := url.Parse(s)
 	if err != nil || u.Scheme != "http" || u.Port() == "" || u.Hostname() == "" || u.User != nil || strings.Trim(u.Path, "/") != "" || u.RawQuery != "" {
-		return nil, errors.New("push: erwartet http://host:port")
+		return nil, errors.New("push: want http://host:port")
 	}
 	return u, nil
 }

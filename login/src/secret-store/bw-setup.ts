@@ -10,20 +10,20 @@ const out = env('OUT');
 const bw = (args: string[], stdio: ('inherit' | 'ignore' | 'pipe')[]): string => {
   const r = spawnSync(env('BW_BIN'), args, { stdio, encoding: 'utf8', env: { ...process.env, BITWARDENCLI_APPDATA_DIR: out } });
   if (r.status !== 0) {
-    console.error('\nAbgebrochen. Es hat sich nichts geändert; einfach noch einmal starten.');
+    console.error('\nStopped. Nothing has changed; just start it again.');
     process.exit(1);
   }
   return r.stdout ?? '';
 };
 
 bw(['config', 'server', env('BW_SERVER')], ['ignore', 'ignore', 'ignore']); // would complain about the default server first
-console.log('Schritt 1 von 2: persönlicher API-Key (Bitwarden, Web-Tresor: Einstellungen, Sicherheit, Schlüssel)');
+console.log('Step 1 of 2: personal API key (Bitwarden web vault: Settings, Security, Keys)');
 bw(['login', '--apikey'], ['inherit', 'ignore', 'inherit']);
-console.log('Schritt 2 von 2: Master-Passwort (wird nicht gespeichert)');
+console.log('Step 2 of 2: master password (it is not stored)');
 const session = bw(['unlock', '--raw'], ['inherit', 'pipe', 'inherit']).trim();
 if (Buffer.from(session, 'base64').length !== 64) {
-  console.error('Die CLI hat keinen Schlüssel geliefert. Es hat sich nichts geändert.');
+  console.error('The CLI returned no key. Nothing has changed.');
   process.exit(1);
 }
 writeFileSync(join(out, 'key'), session, { mode: 0o600 });
-console.log('Verbunden.');
+console.log('Connected.');

@@ -100,12 +100,13 @@ On the agent's side, its browser container also joins the network `warden-login-
 
 - `find` runs without a question. An agent with a browser of its own learns the name and website of a match, and whether a search term or site has exactly one entry, several (`ambiguous_entry`) or none. With Bitwarden the CLI also searches notes; their content never comes out, but whether a word occurs in them can be probed this way.
 - Search works as in Bitwarden's CLI (`src/secret-store/backend.ts`, `find`): a URL with `http(s)://` follows the autofill rules (`bw list items --url`), anything else is a search term as with `bw get` (`--search`: every word, ignoring case, in name, username or hostname). With several matches, an entry whose name is exactly the search term wins; otherwise `ambiguous_entry`. The pause after failed attempts counts per entry, not per search term.
+- With Bitwarden, a name or address without a match makes the store sync, because the entry may be new. It does so at most once every 30 seconds: a new entry that `find` does not know yet is found when you ask again after that.
 - The agent can do with the handed-over session whatever the account may do.
 - `logged_in_unconfirmed`: the session was handed over, but the target page looks the same without it. The agent has to check itself.
 - Handed over are cookies and local storage (Playwright's `storageState` format), both only for the entry's website and the page where the login ends. Local storage often holds refresh tokens that live longer than a cookie.
 - Sessions in IndexedDB or session storage: `session_not_transferable`. Playwright writes IndexedDB only together with deleting all other logins in the agent's browser.
 - Not automatic: forms in cross-origin iframes, captchas, codes by SMS or e-mail.
-- After 3 unconfirmed attempts within 15 minutes an entry pauses (in memory only).
+- After 3 attempts within 15 minutes that the site rejected (password, code or passkey), an entry pauses (in memory only). `logged_in_unconfirmed` and timeouts do not count.
 - Passkeys with a real counter (counter > 0) are not used, because the counter would have to be written back.
 
 ## Testing

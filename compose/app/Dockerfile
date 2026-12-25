@@ -1,5 +1,6 @@
 # The approval app: one static binary, no shell.
-FROM golang:1.26-bookworm AS build
+# Base image by digest (multi-arch index, 2026-12-25). To update: new digest, build, run compose/e2e/run.sh.
+FROM golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

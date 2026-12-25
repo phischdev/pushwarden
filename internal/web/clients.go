@@ -12,35 +12,36 @@ import (
 	"github.com/phischdev/pushwarden/internal/store"
 )
 
-// Die Clients: wer über Warden arbeitet, was er hat und welche Regeln ihn betreffen. Nur lesend. Welche es gibt und
-// zu welcher Gruppe sie gehören, steht in Airlocks Konfiguration; geraten wird hier nichts, auch nicht am Namen.
+// The clients: who works through Warden, what they have, and which rules affect them. Read-only. Airlock's
+// configuration says which clients exist and which group they belong to; nothing is guessed, not even from the
+// name.
 
-// ClientsSource: airlock.Client erfüllt es.
 type ClientsSource interface {
 	Rules(ctx context.Context) ([]airlock.Rule, error)
 	Policy(ctx context.Context) (airlock.Policy, error)
 	LastCall(ctx context.Context, agent string) (time.Time, error)
 }
 
-// clientNode: eine Gruppe oder ein Client. Derselbe Baum dient der Ansicht und später der Auswahl bei „Who“.
+// clientNode: a group or a client.
 type clientNode struct {
-	Key   string `json:"key"`   // „g:agent-a“ oder „a:agent-a-inbox“
-	Label string `json:"label"` // im Baum, ohne den Gruppennamen davor
-	Name  string `json:"name"`  // vollständig und eindeutig
-	// Children: nur bei Gruppen. Auch eine Gruppe mit einem Mitglied bleibt eine, Neue kommen von selbst dazu.
+	Key   string `json:"key"`   // “g:agent-a” or “a:agent-a-inbox”
+	Label string `json:"label"` // in the tree, without the group name in front
+	Name  string `json:"name"`  // complete and unique
+	// Children: only for groups. A group with one member is still a group; new members join by themselves.
 	Children []clientNode `json:"children,omitempty"`
-	// Detail: nur bei Clients und nur in der Ansicht.
+	// Detail: only for clients.
 	Detail *clientDetail `json:"detail,omitempty"`
 }
 
 type clientDetail struct {
 	Services []serviceView `json:"services"`
 	Rules    []ruleView    `json:"rules"`
-	// Fixed: was die Konfiguration diesem Client fest erlaubt oder verbietet.
+	// Fixed: what the configuration always allows or forbids this client.
 	Fixed []configRuleView `json:"fixed"`
-	// Active: Beginn des letzten Aufrufs; fehlt, wenn im Audit-Log keiner steht.
+	// Active: start of the last call; missing if the audit log has none.
 	Active *time.Time `json:"active,omitempty"`
-	// Paused: eine Sperre auf alles. Rule nur, wenn sie allein diesem Client gilt und sich hier aufheben lässt.
+	// Paused: a block on everything. Rule is set only if the block applies to this client alone and can be lifted
+	// here.
 	Paused *pausedView `json:"paused,omitempty"`
 }
 
@@ -53,38 +54,23 @@ type serviceView struct {
 	Label string `json:"label"`
 	Has   int    `json:"has"`
 	Of    int    `json:"of"`
-	// Groups: nur die, aus denen der Client etwas hat.
+	// Groups: only those the client has something from.
 	Groups []serviceView `json:"groups,omitempty"`
 }
 
 func (a *App) clients(w http.ResponseWriter, r *http.Request) {
-	src, ok := a.cfg.Airlock.(ClientsSource)
-	if !ok {
-		writeJSON(w, http.StatusNotImplemented, apiError{"The clients are not available here.", "internal"})
-		return
-	}
-	p, err := src.Policy(r.Context())
+	p, list, err := a.policyAndRules(r.Context())
 	if err != nil {
 		a.fail(w, err)
 		return
 	}
-	list, err := src.Rules(r.Context())
-	if err != nil {
-		a.fail(w, err)
-		return
-	}
-	decisions, err := a.cfg.Store.Log(r.Context(), decisionRows)
-	if err != nil {
-		a.fail(w, err)
-		return
-	}
-	names, err := a.sessionNames(r.Context())
+	decisions, names, err := a.history(r.Context())
 	if err != nil {
 		a.fail(w, err)
 		return
 	}
 	nodes := clientTree(p)
-	active, err := lastCalls(r.Context(), src, nodes)
+	active, err := lastCalls(r.Context(), a.cfg.Airlock, nodes)
 	if err != nil {
 		a.fail(w, err)
 		return
@@ -92,7 +78,7 @@ func (a *App) clients(w http.ResponseWriter, r *http.Request) {
 	root, fixed := policyTree(p, nil), buildConfigRules(p, list)
 	fill(nodes, func(agent string) *clientDetail {
 		d := &clientDetail{Services: servicesOf(root, p, agent), Rules: rulesFor(agent, p, list, decisions, names),
-			Fixed: slices.DeleteFunc(slices.Clone(fixed), func(c configRuleView) bool { return c.Who[0].Label != short(agent, nameLimit) })}
+			Fixed: slices.DeleteFunc(slices.Clone(fixed), func(c configRuleView) bool { return c.agent != agent })}
 		d.Paused = pausedBy(list, p, agent)
 		if at := active[agent]; !at.IsZero() {
 			d.Active = &at
@@ -104,8 +90,8 @@ func (a *App) clients(w http.ResponseWriter, r *http.Request) {
 
 const clientKey, groupKey = "a:", "g:"
 
-// clientTree: Gruppen und Clients ohne Gruppe, nach Namen. Wer kein einziges einsortiertes Werkzeug hat, etwa der
-// Testagent, kommt nicht vor. Ein Client in mehreren Gruppen steht bei der ersten.
+// clientTree: groups, and clients without a group, by name. A client without a single sorted tool is left out. A
+// client in several groups is listed under the first.
 func clientTree(p airlock.Policy) []clientNode {
 	groups := map[string][]string{}
 	for _, agent := range slices.Sorted(slices.Values(p.Agents)) {
@@ -149,7 +135,7 @@ func groupsOf(p airlock.Policy, agent string) []string {
 	return out
 }
 
-// has: Der Client sieht das Werkzeug, ob er nun fragen muss oder nicht.
+// has: the client sees the tool, whether it has to ask or not.
 func has(t airlock.PolicyTool, agent string) bool {
 	base := t.Agents[agent].Base
 	return base == airlock.DecisionAsk || base == airlock.DecisionAllow
@@ -187,13 +173,13 @@ func servicesOf(root nodeView, p airlock.Policy, agent string) []serviceView {
 	return walk(root.Children)
 }
 
-// rulesFor: die Regeln aus Warden, die diesen Client betreffen, in der Reihenfolge des Reiters „Active“.
+// rulesFor: the rules from Warden that affect this client, in the order of the Rules tab.
 func rulesFor(agent string, p airlock.Policy, list []airlock.Rule, decisions []store.LogEntry, names map[string]string) []ruleView {
 	mine := slices.DeleteFunc(slices.Clone(list), func(g airlock.Rule) bool { return !concerns(g, p, agent) })
 	return viewRules(mine, list, decisions, names, &p)
 }
 
-// pausedBy zieht die Sperre vor, die nur diesem Client gilt.
+// pausedBy prefers the block that applies to this client alone.
 func pausedBy(list []airlock.Rule, p airlock.Policy, agent string) *pausedView {
 	var out *pausedView
 	for _, g := range list {
@@ -208,7 +194,7 @@ func pausedBy(list []airlock.Rule, p airlock.Policy, agent string) *pausedView {
 	return out
 }
 
-// lastCalls fragt je Client nur nach der neuesten Zeile. Das geht über einen Index, das Log liest dafür niemand.
+// lastCalls asks only for the newest row of each client. An index answers that without reading the log.
 func lastCalls(ctx context.Context, src ClientsSource, nodes []clientNode) (map[string]time.Time, error) {
 	const atOnce = 4
 	var (

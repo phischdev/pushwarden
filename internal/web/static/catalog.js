@@ -1,10 +1,9 @@
-// Katalog im Reiter „Rules“, nur zum Ansehen: ein Verzeichnis aller Werkzeuge als Baum, mit Suche. Regeln stehen
-// unter „Active“ (rules.js). Der Baum kommt aus Airlock (catalog.go); welche Ebenen es gibt und wie sie heißen,
-// bestimmt allein die Konfiguration.
+// The catalog in the “Rules” tab, only for looking: all tools as a tree, with search. Rules are under “Active”
+// (rules.js). The tree comes from Airlock (catalog.go); which levels exist and what they are called is up to the config.
 
 export const flatten = (nodes, path = []) => nodes.flatMap((n) => [{ ...n, path: [...path, n.label] }, ...flatten(n.children || [], [...path, n.label])]);
 
-// searchNodes: jedes Wort muss vorkommen, in Pfad, Originalname, dem Namen für den Agenten oder der Beschreibung.
+// searchNodes: every word has to occur in the path, the original name, the name the agent sees, or the description.
 export function searchNodes(flat, q) {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return [];
@@ -14,14 +13,13 @@ export function searchNodes(flat, q) {
   });
 }
 
-// Zwei Zeichen, kein Katalog: Stecker für einen Dienst (liegt draußen), Schraubenschlüssel für ein Werkzeug. Gruppen
-// sind unsere eigene Ordnung und bleiben ohne. Symbole der MCP-Server übernehmen wir nicht, ein fremder Server
-// könnte sich damit als etwas Vertrautes ausgeben.
+// A plug for a service, a wrench for a tool. Groups are only our own order and have no icon. We do not use the icons of
+// the MCP servers: a foreign server could pose as something familiar with them.
 const ICONS = {
   service: 'M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0zM12 17v4',
   tool: 'M14.7 6.3a4 4 0 0 0-5.2 5.2l-5.6 5.6a1.9 1.9 0 0 0 2.7 2.7l5.6-5.6a4 4 0 0 0 5.2-5.2l-2.5 2.5-2.7-.7-.7-2.7z',
 };
-// Ein Dienst heißt im Baum nur „firetv“, eine Ebene „firetv:elevated“, ein Werkzeug hat seinen Rohnamen mit „/“.
+// In the tree a service is just “firetv”, a level “firetv:elevated”, and a tool has its raw name with a “/”.
 export const iconOf = (n) => (n.children?.length ? (/^[^/:]+$/.test(n.key) ? 'service' : '') : 'tool');
 
 function icon(name) {
@@ -58,8 +56,8 @@ export function createCatalog({ root, el, button, api, searchField, isOpen, isBu
     } finally { loading = false; }
   }
 
-  // Auf- und Zuklappen ersetzt nur diesen einen Knoten; Kinder entstehen erst beim Öffnen. So bleibt es auch bei
-  // hunderten Werkzeugen schnell, und nichts springt.
+  // Folding replaces only this one node, and children are created when it opens. So it stays fast with hundreds of tools,
+  // and nothing jumps.
   function row(n, found) {
     const isOpen = open.has(n.key), kids = n.children || [];
     const node = el('li', { class: isOpen ? 'node open' : 'node' });

@@ -5,12 +5,12 @@ import (
 	"sync"
 )
 
-// maxConns reicht für viele Geräte mit dauerhaft offenem Ereignisstrom und begrenzt trotzdem, wie viel
-// Speicher eine Flut von Verbindungen belegen kann.
+// maxConns is enough for many devices that keep an event stream open, and still limits how much memory a flood of
+// connections can take.
 const maxConns = 256
 
-// limitListener nimmt erst wieder an, wenn ein Platz frei ist. Wartende bleiben in der Schlange des
-// Betriebssystems. Bestehende Verbindungen dürfen beliebig lange leben.
+// limitListener accepts a connection only when a slot is free. The others wait in the queue of the operating system.
+// Open connections may live as long as they like.
 type limitListener struct {
 	net.Listener
 	slots  chan struct{}

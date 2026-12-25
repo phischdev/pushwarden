@@ -1,4 +1,4 @@
-// Package watch gleicht Airlocks offene Anfragen im Takt ab und meldet neue.
+// Package watch polls Airlock's open requests and reports new ones.
 package watch
 
 import (
@@ -8,7 +8,7 @@ import (
 	"github.com/phischdev/pushwarden/internal/airlock"
 )
 
-// Source liefert die offenen Anfragen (airlock.Client erfüllt das).
+// Source returns the open requests (airlock.Client implements it).
 type Source interface {
 	Pending(ctx context.Context) ([]airlock.Request, error)
 }
@@ -18,7 +18,7 @@ type watcher struct {
 	onNew   func([]airlock.Request)
 	onState func(up bool)
 	seen    map[string]struct{}
-	known   bool // ob schon ein Zustand gemeldet wurde
+	known   bool // whether a state was reported yet
 	up      bool
 }
 
@@ -42,7 +42,7 @@ func (w *watcher) poll(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		// Airlock behält seine IDs über Neustarts, darum bleibt seen unberührt.
+		// Airlock keeps its IDs across restarts, so seen stays as it is.
 		w.setState(false)
 		return
 	}
@@ -55,16 +55,15 @@ func (w *watcher) poll(ctx context.Context) {
 			fresh = append(fresh, r)
 		}
 	}
-	// Nur aktuelle IDs behalten, sonst wächst der Speicher mit jeder erledigten Anfrage.
+	// Keep only current IDs, otherwise memory grows with every finished request.
 	w.seen = current
 	if len(fresh) > 0 && w.onNew != nil {
 		w.onNew(fresh)
 	}
 }
 
-// Run fragt sofort und dann alle every ab, bei kick zusätzlich sofort, bis ctx endet.
-// Alle Rückrufe laufen nacheinander in dieser Goroutine. onState kommt bei jedem Wechsel
-// (auch für den ersten Zustand).
+// Run polls at once and then at every interval, plus at once on kick, until ctx ends. All callbacks run one
+// after another in this goroutine. onState comes with every change, including the first state.
 func Run(ctx context.Context, src Source, every time.Duration, kick <-chan struct{}, onNew func([]airlock.Request), onState func(up bool)) {
 	if every <= 0 {
 		every = 2 * time.Second

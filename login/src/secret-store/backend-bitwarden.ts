@@ -11,6 +11,7 @@ import type { BitwardenItem } from './item.ts';
 const READ_MS = 50_000; // below the 60 s after which Airlock gives up
 const SYNC_EVERY_MS = 15 * 60_000;
 const MAX_AGE_MS = 24 * 60 * 60_000;
+const MISS_PAUSE_MS = 30_000;
 const reader = fileURLToPath(new URL('./bw-read.ts', import.meta.url));
 
 export interface BitwardenOptions {
@@ -20,6 +21,8 @@ export interface BitwardenOptions {
   dataFile: string;
   /** What the reader needs from our environment, e.g. the proxy. */
   env: NodeJS.ProcessEnv;
+  /** The clock, for tests. */
+  now?: () => number;
 }
 
 /**
@@ -29,6 +32,8 @@ export interface BitwardenOptions {
 export function bitwardenBackend(o: BitwardenOptions): Backend {
   const readers = new Slots(2); // each one is a whole CLI in memory
   const syncs = new Slots(1);
+  const now = o.now ?? Date.now;
+  let synced = 0; // how many syncs have worked
   let rejected = false; // Bitwarden logged us out, e.g. after a new master password
 
   const read = async (request: ReadRequest): Promise<ReadAnswer> => {
@@ -59,9 +64,9 @@ export function bitwardenBackend(o: BitwardenOptions): Backend {
   const ask = async (request: ReadRequest): Promise<ReadAnswer> => {
     if (rejected) throw new NeedsSetup();
     // With a revoked API key syncing fails like offline; an old copy must not live on for ever
-    const synced = await stat(o.dataFile).catch(() => null);
-    if (synced === null) throw new NeedsSetup();
-    if (Date.now() - synced.mtimeMs > MAX_AGE_MS) throw new Error('last sync is too old');
+    const copy = await stat(o.dataFile).catch(() => null);
+    if (copy === null) throw new NeedsSetup();
+    if (now() - copy.mtimeMs > MAX_AGE_MS) throw new Error('last sync is too old');
     const a = await readers.run(() => read(request));
     if (a.status === 'needs_setup') throw new NeedsSetup();
     if (a.status === 'ambiguous') throw new AmbiguousEntry();
@@ -84,19 +89,37 @@ export function bitwardenBackend(o: BitwardenOptions): Backend {
       last = status;
       if (status === 'store_needs_setup') throw new NeedsSetup();
       if (status !== 'ok') throw new Error('sync failed');
+      synced += 1;
     });
   const inBackground = (): void => void refresh().catch(() => undefined);
   inBackground();
   setInterval(inBackground, SYNC_EVERY_MS).unref();
 
+  // A name we do not know may have been added a minute ago, so a miss syncs. Agents can ask for any name without an
+  // approval: misses share a running sync, and after it ends the next one has to wait.
+  let missSync: Promise<void> | null = null;
+  let missSyncEnded = -Infinity;
+  const syncAfterMiss = async (): Promise<void> => {
+    if (missSync === null && now() - missSyncEnded < MISS_PAUSE_MS) return;
+    missSync ??= refresh()
+      .catch(() => undefined)
+      .finally(() => {
+        missSyncEnded = now();
+        missSync = null;
+      });
+    await missSync;
+  };
+
   const item = async (query: string): Promise<BitwardenItem | null> => (await ask({ want: 'item', query })).item ?? null;
   return {
     names: async () => (await ask({ want: 'names' })).names ?? [],
     item: async (query) => {
+      const before = synced;
       const found = await item(query);
       if (found !== null) return found;
-      await refresh().catch(() => undefined); // perhaps it was added a minute ago
-      return item(query);
+      await syncAfterMiss();
+      // Reading again starts a whole CLI, so only if there is something new, or to report that the setup is needed
+      return synced !== before || rejected ? item(query) : null;
     },
     refresh,
   };

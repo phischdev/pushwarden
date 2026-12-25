@@ -23,26 +23,26 @@ func TestRulesAreGroupedByWhatWasChosen(t *testing.T) {
 	noEnd := rule("no-end", 0, 0, false)
 	noEnd.ExpiresAt = time.Time{}
 	list := []airlock.Rule{
-		rule("always-old", 9*365*24*time.Hour+300*24*time.Hour, tenYears+3*time.Millisecond, false), // läuft bald ab, bleibt aber „always“
+		rule("always-old", 9*365*24*time.Hour+300*24*time.Hour, tenYears+3*time.Millisecond, false), // expires soon but stays “always”
 		rule("late", time.Minute, 15*time.Minute, false),
 		rule("session", time.Hour, tenYears, true),
-		rule("soon", 10*time.Minute, 15*time.Minute, true), // Sitzung und Ende: gehört nach oben
-		rule("long", 0, 400*24*time.Hour, false),           // lang, aber nicht „always“
+		rule("soon", 10*time.Minute, 15*time.Minute, true), // session and end: belongs at the top
+		rule("long", 0, 400*24*time.Hour, false),           // long, but not “always”
 		noEnd,
 	}
-	log := []store.LogEntry{{RequestID: "req-session", Level: "r|allow|session|tool|immer", SessionID: "s1", AgentSession: "agent-a:project-x"},
+	log := []store.LogEntry{{RequestID: "req-session", Level: "r|allow|session|tool|always", SessionID: "s1", AgentSession: "agent-a:project-x"},
 		{RequestID: "req-soon", Level: "once", SessionID: "s1"}}
 	var got []string
 	views := viewRules(list, list, log, map[string]string{"s1": "iPhone"}, nil)
 	for _, v := range views {
 		got = append(got, v.Group+":"+v.ID)
 		if (v.Expires != nil) != (v.Group == groupTime) {
-			t.Errorf("%s: Ende %v", v.ID, v.Expires)
+			t.Errorf("%s: end %v", v.ID, v.Expires)
 		}
 	}
 	want := []string{"time:soon", "time:late", "time:long", "session:session", "always:no-end", "always:always-old"}
 	if !slices.Equal(got, want) {
-		t.Fatalf("%v\nerwartet %v", got, want)
+		t.Fatalf("%v\nwant %v", got, want)
 	}
 	s := views[3]
 	if s.By != "iPhone" || marks(s.Who) != "agent-a [project-x]" || marks(s.What) != "firetv elevated [install-apk]" || s.Text != "agent-a (only in session project-x) may always use firetv › elevated › install-apk" {
@@ -90,7 +90,7 @@ func TestLiftingABlockNeedsThePasskey(t *testing.T) {
 	const finish = "/api/rules/block/unblock/finish"
 	s.fail(403, "passkey", "DELETE", "/api/rules/block", "")
 	s.fail(403, "ceremony", "POST", finish, "{}")
-	// Fremder Schlüssel, ohne Nutzerprüfung, Bestätigung für eine andere Sperre oder für eine Anfrage.
+	// Foreign key, no user verification, confirmation for another block or for a request.
 	ca := func() *protocol.CredentialAssertion {
 		return parse[protocol.CredentialAssertion](t, s.b.want(200, "POST", "/api/rules/block/unblock/begin", ""))
 	}

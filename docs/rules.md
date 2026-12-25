@@ -30,7 +30,7 @@ Calls that Airlock marks as suspicious (*escalated*) are never covered by a broa
 - **Deny** refuses this one call. The agent may ask again.
 - **Block** for 15 minutes or always refuses matching calls without another push.
 
-Refusing a single call and revoking an approval need a signed-in device, but no passkey check. Everything else does: approving, creating any rule, and lifting a block.
+Refusing a single call and revoking an approval need a signed-in device, but no passkey check. Everything else does: approving, creating any rule, lifting a block, and adding or removing a passkey.
 
 Buttons react only after they have been in place for a moment. This keeps you from approving a request that just slid under your finger.
 

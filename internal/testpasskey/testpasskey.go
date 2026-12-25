@@ -1,4 +1,4 @@
-// Package testpasskey ist ein Software-Passkey (P-256) nur für Tests.
+// Package testpasskey is a software passkey (P-256) for tests only.
 package testpasskey
 
 import (
@@ -30,12 +30,12 @@ const (
 
 type Key struct {
 	ID []byte
-	// User setzt Create; ist es gesetzt, meldet Assert es wie ein auffindbarer Passkey.
+	// Create sets User; if set, Assert returns it like a discoverable passkey.
 	User []byte
 	priv *ecdsa.PrivateKey
 }
 
-// Opts verfälscht eine Antwort gezielt. Leere Felder bedeuten: wie ein echter Browser.
+// Opts falsifies one part of an answer. Empty fields mean: like a real browser.
 type Opts struct {
 	Origin    string
 	RPID      string
@@ -77,7 +77,7 @@ func (k *Key) cose(t testing.TB) []byte {
 	return cose
 }
 
-// Credential ist der gespeicherte Teil, Flags wie bei einem iCloud-Passkey.
+// Credential is the stored part, with the flags of a synced passkey.
 func (k *Key) Credential(t testing.TB) webauthn.Credential {
 	t.Helper()
 	return webauthn.Credential{
@@ -86,7 +86,7 @@ func (k *Key) Credential(t testing.TB) webauthn.Credential {
 	}
 }
 
-// Create beantwortet eine Registrierung so, wie der Browser sie an den Server schickt.
+// Create answers a registration the way the browser sends it to the server.
 func (k *Key) Create(t testing.TB, cc *protocol.CredentialCreation, o Opts) *http.Request {
 	t.Helper()
 	rp := cc.Response.RelyingParty.ID
@@ -103,7 +103,7 @@ func (k *Key) Create(t testing.TB, cc *protocol.CredentialCreation, o Opts) *htt
 	user, _ := cc.Response.User.ID.(string)
 	var err error
 	if k.User, err = base64.RawURLEncoding.DecodeString(user); err != nil || len(k.User) == 0 {
-		t.Fatalf("Benutzer-ID: %v %v", cc.Response.User.ID, err)
+		t.Fatalf("user ID: %v %v", cc.Response.User.ID, err)
 	}
 	client, _ := json.Marshal(map[string]any{
 		"type": "webauthn.create", "challenge": b64(o.Challenge), "origin": o.Origin, "crossOrigin": o.CrossSite,
@@ -129,7 +129,7 @@ func (k *Key) Create(t testing.TB, cc *protocol.CredentialCreation, o Opts) *htt
 	return httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 }
 
-// Assert beantwortet eine Abfrage so, wie der Browser sie an den Server schickt.
+// Assert answers a passkey prompt the way the browser sends it to the server.
 func (k *Key) Assert(t testing.TB, ca *protocol.CredentialAssertion, o Opts) *http.Request {
 	t.Helper()
 	if o.Origin == "" {

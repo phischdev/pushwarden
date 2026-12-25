@@ -27,7 +27,17 @@ agents() {
   mv login.agents.yaml.new login.agents.yaml
 }
 
-case "${1:-}" in
+usage() { echo "usage: ./warden login init | bitwarden [server] | entry add < item.json | entry list | entry remove <name> | on | off" >&2; exit 2; }
+# Before anything is built or written: a word that a command does not know is a mistake, not something to skip.
+case "${1:-} ${2:-}" in
+  'init '*|'on '*|'off '*) [ $# = 1 ] || { echo "./warden login $1 takes no arguments: ${*:2}" >&2; usage; } ;;
+  'bitwarden '*) [ $# -le 2 ] || { echo "./warden login bitwarden takes one server: ${*:3}" >&2; usage; } ;;
+  'entry add'|'entry list') [ $# = 2 ] || { echo "./warden login entry $2 takes no arguments: ${*:3}" >&2; usage; } ;;
+  'entry remove') [ $# = 3 ] && [ -n "$3" ] || { echo "./warden login entry remove takes exactly one name" >&2; usage; } ;;
+  *) usage ;;
+esac
+
+case "$1" in
   init)
     if [ ! -f login.env ]; then
       # Docker routes the public addresses of this machine back to the machine itself: the login browser must not use them
@@ -99,12 +109,5 @@ EOF
   entry)
     need_init
     [ "${LOGIN_BACKEND:-file}" = file ] || { echo "With Bitwarden, edit entries in Bitwarden. Back to the file vault: LOGIN_BACKEND=file in login.env." >&2; exit 1; }
-    case "${2:-}" in
-      add) dc run --rm -T login-vault add ;;
-      list) dc run --rm -T login-vault list ;;
-      remove) dc run --rm -T login-vault remove "${3:?usage: ./warden login entry remove <name>}" ;;
-      *) echo "usage: ./warden login entry add < item.json | list | remove <name>" >&2; exit 2 ;;
-    esac ;;
-
-  *) echo "usage: ./warden login init | bitwarden [server] | entry add|list|remove | on | off" >&2; exit 2 ;;
+    dc run --rm -T login-vault "${@:2}" ;;
 esac

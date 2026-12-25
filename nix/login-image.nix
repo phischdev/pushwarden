@@ -1,6 +1,6 @@
-# secret-store, browser-login, Egress-Proxy und Browser-Relais in einem Image: Node und der Ordner login/, keine Shell.
-# Node führt TypeScript direkt aus, es gibt keinen Build. Welcher Teil läuft, steht als command in realm/login.yaml.
-# Mit bitwarden = true zusätzlich Bitwardens offizielle CLI, nur für secret-store.
+# secret-store, browser-login, egress proxy and browser relay in one image: Node and the folder login/, no shell.
+# Node runs TypeScript directly, there is no build. Which part runs is the command in realm/login.yaml.
+# With bitwarden = true also Bitwarden's official CLI, for secret-store only.
 { pkgs, bitwarden ? false }:
 let
   inherit (pkgs) lib;
@@ -9,10 +9,10 @@ let
     pname = "warden-login";
     version = "0.1.0";
     src = lib.fileset.toSource { root = ../login; fileset = lib.fileset.unions [ ../login/package.json ../login/package-lock.json ../login/src ]; };
-    # Ändert sich package-lock.json: auf lib.fakeHash setzen, bauen, "got" eintragen.
+    # When package-lock.json changes: set to lib.fakeHash, build, enter the value after "got".
     npmDepsHash = "sha256-oHJop9BUQY4msEUcok89wwv32Vcg/myFEuVljIWozag=";
     nodejs = pkgs.nodejs_22;
-    # Kein Paket führt beim Installieren eigenen Code aus.
+    # No package runs its own code while installing.
     npmFlags = [ "--ignore-scripts" "--omit=dev" ];
     npmRebuildFlags = [ "--ignore-scripts" ];
     dontNpmBuild = true;
@@ -20,7 +20,7 @@ let
     dontFixup = true;
   };
 in
-assert lib.assertMsg (lib.versionAtLeast nodejs.version "22.18") "warden-login braucht Node ab 22.18 (TypeScript ohne Build).";
+assert lib.assertMsg (lib.versionAtLeast nodejs.version "22.18") "warden-login needs Node 22.18 or later (TypeScript without a build).";
 pkgs.dockerTools.buildLayeredImage {
   name = "local/warden-login${lib.optionalString bitwarden "-bitwarden"}";
   tag = "nix";

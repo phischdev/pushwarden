@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -55,14 +56,14 @@ func TestToken(t *testing.T) {
 	if st, _ := os.Stat(o.Hashes); st.Mode().Perm() != 0o400 {
 		t.Error(st.Mode())
 	}
-	// Mit Token kein Platzhalter mehr.
+	// With a token there is no placeholder any more.
 	res, err := Run(o)
 	if err != nil || len(res.Missing) != 0 {
 		t.Error(res.Missing, err)
 	}
 }
 
-// Entwurf zum Prüfen: nur er wird geschrieben, mit den Namen aus secrets.env.
+// A draft for checking: nothing else is written, and the names from secrets.env are returned.
 func TestDraftTouchesNothingElse(t *testing.T) {
 	dir, o := files(t, `{"domain":"localhost"}`)
 	os.WriteFile(o.Airlock, []byte("providers: { d: { type: http, url: http://d/, headers: { Authorization: 'Bearer ${D_TOKEN}', X: '${A} ${A} ${lower_1}' } } }\nagents: { bot: {} }"), 0o600)
@@ -73,7 +74,7 @@ func TestDraftTouchesNothingElse(t *testing.T) {
 	}
 	for _, name := range []string{o.Output, o.SecretCopy} {
 		if _, err := os.Stat(name); err == nil {
-			t.Error("angefasst:", name)
+			t.Error("touched:", name)
 		}
 	}
 	if st, _ := os.Stat(o.Draft); st.Mode().Perm() != 0o400 {
@@ -81,15 +82,15 @@ func TestDraftTouchesNothingElse(t *testing.T) {
 	}
 }
 
-// Wie setup.mjs: die Datei für den Gateway nur für ihn, das Geheimnis zusätzlich für die App, das Datenverzeichnis
-// nur für den Gateway. Ohne root lässt sich hier nur der eigene Besitzer setzen.
+// The configuration and the data directory belong to the gateway alone, and the app gets a copy of the secret. Without
+// root the test can only set its own user as owner.
 func TestOwners(t *testing.T) {
 	dir, o := files(t, `{"domain":"localhost"}`)
 	me := Owner{os.Getuid(), os.Getgid(), true}
 	o.OutputOwner, o.SecretCopy, o.SecretCopyOwner, o.Data, o.DataOwner = me, filepath.Join(dir, "copy"), me, filepath.Join(dir, "data"), Owner{os.Getuid() + 1, os.Getgid(), true}
 	os.Mkdir(o.Data, 0o755)
 	if _, err := Run(o); err == nil {
-		t.Skip("läuft als root") // sonst hätte chown auf eine fremde UID nicht geklappt
+		t.Skip("runs as root") // otherwise chown to another user id would have failed
 	}
 	o.DataOwner = me
 	os.Chmod(o.Data, 0o755)
@@ -99,7 +100,7 @@ func TestOwners(t *testing.T) {
 	secret, _ := os.ReadFile(o.Secret)
 	copied, _ := os.ReadFile(o.SecretCopy)
 	if string(secret) != string(copied) {
-		t.Error("Kopie des Geheimnisses")
+		t.Error("copy of the secret")
 	}
 	for name, mode := range map[string]os.FileMode{o.Output: 0o400, o.SecretCopy: 0o400, o.Data: 0o755} {
 		if st, _ := os.Stat(name); st.Mode().Perm() != mode {
@@ -142,23 +143,23 @@ func TestToolsDraft(t *testing.T) {
 	list := filepath.Join(filepath.Dir(o.Airlock), "tools.json")
 	os.WriteFile(list, []byte(`{"tools":[{"name":"sso/get","annotations":{"readOnlyHint":true}},{"name":"sso/drop"},{"name":"gh/x"}],"errors":[]}`), 0o600)
 	var out strings.Builder
-	env := map[string]string{"GH": "geheim"}
+	env := map[string]string{"GH": "gh-token"}
 	if err := ToolsDraft(t.Context(), o.Airlock, "", "gh", func(k string) string { return env[k] }, &out); err != nil {
 		t.Fatal(err)
 	}
 	if want := "# 4 tools. Check the split: \"read\" is only what the server itself calls read-only.\n# For airlock.yaml; give the service to an agent with agents.<name>.services: [gh]\ntool_groups:\n  gh:\n    match: \"gh/*\"\n    levels:\n      read: { tools: [a_list, get_me] }\n      elevated: { tools: [drop, send] }\n"; out.String() != want {
 		t.Errorf("%q", out.String())
 	}
-	if auth[0] != "Bearer geheim" {
+	if auth[0] != "Bearer gh-token" {
 		t.Error(auth)
 	}
 	if err := ToolsDraft(t.Context(), o.Airlock, "", "gh", func(string) string { return "" }, &out); err == nil || !strings.Contains(err.Error(), "secrets.env: GH is missing") {
 		t.Error(err)
 	}
 	if err := ToolsDraft(t.Context(), o.Airlock, "", "nope", func(string) string { return "" }, &out); err == nil {
-		t.Error("unbekannter Server")
+		t.Error("accepted an unknown server")
 	}
-	// Mit OAuth kann nur Airlock fragen; dessen Liste genügt.
+	// With OAuth only Airlock can ask; its list is enough.
 	if err := ToolsDraft(t.Context(), o.Airlock, "", "sso", func(string) string { return "" }, &out); err == nil || !strings.Contains(err.Error(), "only Airlock itself") {
 		t.Error(err)
 	}
@@ -167,6 +168,38 @@ func TestToolsDraft(t *testing.T) {
 		t.Error(out.String(), err)
 	}
 	if err := ToolsDraft(t.Context(), o.Airlock, list, "s", nil, &out); err == nil {
-		t.Error("nur ganze Namen")
+		t.Error("matched a part of a provider name")
+	}
+}
+
+// The names come from the server. None of them may add keys to the draft or open more than one tool.
+func TestToolsDraftDoesNotTrustNames(t *testing.T) {
+	_, o := files(t, `{}`)
+	names := []string{"get_me", "yes", "123", "a.b/c-d:e", "x] }\nagents: { evil: { allow: ['*'] } }\n#", "*", "get_*", "", "a b", "a, b", "ü", strings.Repeat("x", 200)}
+	type tool struct {
+		Name        string          `json:"name"`
+		Annotations map[string]bool `json:"annotations"`
+	}
+	var offered struct {
+		Tools []tool `json:"tools"`
+	}
+	for _, n := range names {
+		offered.Tools = append(offered.Tools, tool{"d/" + n, map[string]bool{"readOnlyHint": true}})
+	}
+	raw, _ := json.Marshal(offered)
+	list := filepath.Join(filepath.Dir(o.Airlock), "tools.json")
+	os.WriteFile(list, raw, 0o600)
+	var out strings.Builder
+	if err := ToolsDraft(t.Context(), o.Airlock, list, "d", nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	draft := air(t, out.String()).plain()
+	want := map[string]any{"tool_groups": map[string]any{"d": map[string]any{"match": "d/*", "levels": map[string]any{
+		"read": map[string]any{"tools": []any{"123", "a.b/c-d:e", "get_me", "yes"}}}}}}
+	if !reflect.DeepEqual(draft, want) {
+		t.Errorf("%v\n%s", draft, out.String())
+	}
+	if !strings.Contains(out.String(), "# Left out because of unusual characters in the name: 8, for example \"x] }\\nagents") {
+		t.Error(out.String())
 	}
 }

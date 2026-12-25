@@ -1,11 +1,11 @@
-// Reiter „Log“: jeder Aufruf durch Airlock, auch die ohne Frage durchgelassenen (Airlocks Audit-Log).
-// Filter, Suche und Zusammenfassen rechnet der Server (activity_select.go); hier wird gefragt und gezeichnet.
+// The “Log” tab: every call through Airlock, also those that ran without asking (Airlock's audit log).
+// The server does filtering, searching and grouping (activity_select.go); this asks and draws.
 
-// „Auto“ heißt: eine Regel hat entschieden, nicht der Nutzer. Die Schlüssel kommen vom Server (kinds).
+// “Auto” means: a rule decided, not the user. The keys come from the server (kinds).
 export const KINDS = [['', 'All'], ['approved', 'Approved'], ['auto-approved', 'Auto-approved'], ['denied', 'Denied'],
   ['auto-blocked', 'Auto-blocked'], ['failed', 'Failed'], ['open', 'Open'], ['event', 'Events']];
 
-// Ergebnis -> Wort und Farbe. Die Farben heißen wie die Pills, damit beides immer zusammenpasst; nur Ereignisse haben eigene.
+// Outcome -> word and colour. The colours are named like the pills, so that both always match; only events have their own.
 const OUTCOMES = {
   allowed: ['auto-approved', 'auto-approved'], approved: ['approved', 'approved'], denied: ['denied', 'denied'], blocked: ['auto-blocked', 'auto-blocked'],
   error: ['error', 'failed'], timeout: ['timed out', 'failed'], aborted: ['aborted', 'failed'], running: ['running', 'open live'], waiting: ['waiting', 'open live'],
@@ -16,7 +16,7 @@ const OUTCOMES = {
 };
 export const outcomeWord = (o) => OUTCOMES[o] || [o, 'event'];
 
-// So oft lädt eine Suche ohne Treffer von selbst weiter, dann fragt sie.
+// How often a search without a hit loads on by itself before it asks.
 const PATIENCE = 10;
 
 export const seconds = (ms) => (ms < 1000 ? `${ms} ms` : ms < 60000 ? `${Math.round(ms / 100) / 10} s` : `${Math.round(ms / 60000)} min`);
@@ -32,7 +32,7 @@ export function activityPath({ kind, you, q }, before, burst) {
   return `/api/activity${s ? `?${s}` : ''}`;
 }
 
-// addTerm: Tipp auf ein Glied von Who oder What. Es kommt zur Suche dazu, steht es schon da, bleibt sie gleich.
+// addTerm: a tap on a step of Who or What adds it to the search, unless it is there already.
 export function addTerm(q, term) {
   const words = q.trim().split(/\s+/).filter(Boolean), have = new Set(words.map((w) => w.toLowerCase()));
   return [...words, ...term.split(/\s+/).filter((w) => w && !have.has(w.toLowerCase()))].join(' ');
@@ -42,7 +42,7 @@ export function burstText({ count, open, span_ms: span }, word) {
   return { what: `${count}${open ? '+' : ''} ${word}`, span: seconds(span) };
 }
 
-// coverage sagt, wie weit zurück gelesen wurde. Sonst hielte man „nichts gefunden“ für „gibt es nicht“.
+// coverage says how far back was read. Otherwise “nothing found” would look like “does not exist”.
 export const coverage = (next, since, searching, when) => (next ? `${searching ? 'Searched' : 'Read'} back to ${when(since)}.`
   : searching ? 'Searched the whole log.' : 'This is where the log begins.');
 
@@ -53,8 +53,8 @@ export function dayLabel(d, now = new Date()) {
 }
 const clock = (d) => d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 
-// arrange bringt die Kinder von parent in die Reihenfolge nodes und fasst an, was sich ändert, sonst nichts. So
-// behalten alle anderen Karten Fokus, Markierung und innere Scrollposition.
+// arrange puts the children of parent in the order of nodes and touches only what changes. So all other cards keep focus,
+// selection and inner scroll position.
 function arrange(parent, nodes) {
   const keep = new Set(nodes);
   for (const n of [...parent.childNodes]) if (!keep.has(n)) n.remove();
@@ -62,17 +62,17 @@ function arrange(parent, nodes) {
   for (const n of nodes) { if (n === at) at = at.nextSibling; else parent.insertBefore(n, at); }
 }
 
-// createLog baut den Reiter. onError(err, stale): stale heißt, es steht noch ein älterer Stand da.
+// onError(err, stale): stale means that an older state is still on the page.
 export function createLog({ root, el, button, api, searchField, spinner, pages, isOpen, onWorked, onError }) {
   const { emptyBook, put, gap, cursorAt, unfinished } = pages;
   const ask = { kind: '', you: false, q: '' };
-  try { ask.you = localStorage.getItem('warden-log-mode') === 'you'; } catch { /* egal */ }
+  try { ask.you = localStorage.getItem('warden-log-mode') === 'you'; } catch { /* only a preference */ }
   let book = emptyBook, asking = new AbortController(), ticks = 0, typing = 0;
   let refreshing = null, more = '', fruitless = 0; // more: '', loading, failed
-  const open = new Map(); // ID einer zusammengefassten Zeile -> ihre Aufrufe, null solange sie laden
-  const cards = new Map(), days = new Map(); // gezeichnete Karten und Tage, zum Wiederverwenden
+  const open = new Map(); // id of a grouped row -> its calls, null while they load
+  const cards = new Map(), days = new Map(); // drawn cards and days, for reuse
 
-  // Kopf: bleibt stehen, während sich die Liste ändert, sonst verlöre das Suchfeld den Fokus.
+  // The head stays while the list changes, otherwise the search field would lose the focus.
   const { node: field, input: search } = searchField({ placeholder: 'Search who, what, reason …', label: 'Search the log',
     onInput: () => { clearTimeout(typing); typing = setTimeout(() => { ask.q = search.value; changed(); }, 250); }, onClear: () => setQuery('') });
   const choice = (cls, label, options, pressed, pick) => {
@@ -83,7 +83,7 @@ export function createLog({ root, el, button, api, searchField, spinner, pages, 
   };
   const seg = choice('seg', 'Which calls', [[false, 'All'], [true, 'By you']], () => ask.you, (v) => {
     ask.you = v;
-    try { localStorage.setItem('warden-log-mode', v ? 'you' : 'all'); } catch { /* egal */ }
+    try { localStorage.setItem('warden-log-mode', v ? 'you' : 'all'); } catch { /* only a preference */ }
   });
   const pills = choice('pills', 'Result', KINDS.map(([kind, text]) => [kind, text, kind && `tone ${kind}`]), () => ask.kind, (v) => { ask.kind = v; });
   const list = el('div', { class: 'log-list', 'aria-live': 'off' }), foot = el('div', { class: 'log-foot' });
@@ -94,7 +94,7 @@ export function createLog({ root, el, button, api, searchField, spinner, pages, 
   const clear = () => { ask.kind = ''; ask.you = false; setQuery(''); };
   const fetchPage = (before, burst) => api('GET', activityPath(ask, before, burst), undefined, { signal: asking.signal });
 
-  // changed: eine neue Frage. Die alte Liste bleibt blass stehen, bis die Antwort da ist.
+  // changed: a new question. The old list stays, faded, until the answer is there.
   function changed() {
     asking.abort();
     asking = new AbortController();
@@ -110,19 +110,19 @@ export function createLog({ root, el, button, api, searchField, spinner, pages, 
     refresh();
   }
 
-  // refresh holt die oberste Seite neu. Liegt dazwischen mehr als eine Seite Neues, holt es auch das.
+  // refresh loads the top page again, and whatever else is new if that is more than one page.
   function refresh(tick = false) {
     if (refreshing) return tick ? undefined : refreshing;
     const own = asking.signal;
     const work = async () => {
       const got = [['', await fetchPage()]], last = () => got.at(-1)[1];
       for (let i = 0; i < 5 && gap(book, last()); i++) got.push([last().next, await fetchPage(last().next)]);
-      // Nach langer Pause fehlt zu viel: lieber von oben neu als mit einem Loch.
+      // After a long break too much is missing: better start again from the top than leave a hole.
       const anew = gap(book, last());
-      // Auch weiter unten kann inzwischen ein Aufruf fertig sein.
+      // A call further down may have finished by now, too.
       for (const item of anew || ticks ? [] : unfinished(book, last()).slice(0, 3)) got.push([cursorAt(item), await fetchPage(cursorAt(item))]);
       if (own.aborted) return;
-      // Erst jetzt einsetzen: Währenddessen kann unten nachgeladen worden sein.
+      // Insert only now: more may have been loaded at the bottom in the meantime.
       book = (anew ? got.slice(0, 1) : got).reduce((b, [from, page]) => put(b, page, from), anew ? emptyBook : book);
       onWorked();
       draw();
@@ -158,11 +158,11 @@ export function createLog({ root, el, button, api, searchField, spinner, pages, 
     }
   }
 
-  // reach lädt weiter, solange das Ende der Liste in Sichtweite ist. Der Beobachter meldet nur Wechsel, darum fragt
-  // loadMore nach jeder Seite selbst noch einmal.
+  // reach loads on while the end of the list is near. The observer reports changes only, so loadMore asks again itself
+  // after every page.
   const near = () => isOpen() && foot.getBoundingClientRect().top < innerHeight + 900;
   const reach = () => { if (book.loaded && more === '' && fruitless < PATIENCE && near()) loadMore(); };
-  // Zusätzlich beim Scrollen selbst: Auf den Beobachter allein ist nicht in jeder Lage Verlass.
+  // Also on scrolling: the observer alone is not reliable in every situation.
   addEventListener('scroll', reach, { passive: true });
   new IntersectionObserver((entries) => { if (entries.at(-1).isIntersecting) reach(); }, { rootMargin: '0px 0px 900px 0px' }).observe(foot);
 
@@ -173,7 +173,7 @@ export function createLog({ root, el, button, api, searchField, spinner, pages, 
   const top = (word, info, at) => el('div', { class: 'call-top' }, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('span', { class: 'outcome' }, word),
     el('small', {}, info), el('time', { datetime: at.toISOString() }, clock(at)));
 
-  // Ein Aufruf mit denselben Achsen wie das Bedienfeld. Gefüllt ist, worauf die Entscheidung galt.
+  // A call with the same axes as the panel of a request. Filled is what the decision was about.
   function callCard(c) {
     const [word, tone] = outcomeWord(c.outcome);
     return el('article', { class: `call tone ${tone}` },
@@ -187,7 +187,7 @@ export function createLog({ root, el, button, api, searchField, spinner, pages, 
       c.covered ? coveredList(c.covered) : null);
   }
 
-  // Die Parameter, wie an der Anfrage: jedes Feld einzeln, Geschwärztes so, wie Airlock es protokolliert hat.
+  // The parameters as on the request, one by one. Redacted values are shown the way Airlock logged them.
   function params(a) {
     return el('details', { class: 'params' }, el('summary', {}, `Parameters (${a.fields.length})`),
       el('dl', {}, ...a.fields.map((f) => el('div', {},
@@ -196,8 +196,8 @@ export function createLog({ root, el, button, api, searchField, spinner, pages, 
       a.truncated ? el('p', { class: 'hint' }, a.hint) : null);
   }
 
-  // Unterschritte eingerückt darunter: was der Aufruf ausgelöst hat (Aufrufkette) und was ein Login gedeckt hat (das
-  // Passwort lesen), über mehrere Stufen.
+  // Steps below, indented and over several levels: what the call set off (call chain) and what a login covered (reading
+  // the password).
   function coveredList(list) {
     return el('ul', { class: 'covered', 'aria-label': 'Steps of this call' }, ...list.map((c) => {
       const [word, tone] = outcomeWord(c.outcome);
@@ -208,7 +208,7 @@ export function createLog({ root, el, button, api, searchField, spinner, pages, 
     }));
   }
 
-  // Viele gleichartige Aufrufe: eine Zeile, aufklappbar zu einer knappen Liste.
+  // Many calls of the same kind: one row that unfolds into a short list.
   function burstCard(c) {
     const [word, tone] = outcomeWord(c.outcome), t = burstText(c.burst, word), calls = open.get(c.id), isOpen = open.has(c.id);
     const row = (x) => el('li', {}, el('time', { datetime: x.at }, new Date(x.at).toLocaleTimeString('en-GB')),
@@ -263,8 +263,8 @@ export function createLog({ root, el, button, api, searchField, spinner, pages, 
         : book.next ? null : note(coverage('', null, searching(), when))].filter(Boolean));
   }
 
-  // anchor merkt sich die oberste sichtbare Karte und schiebt die Seite nach dem Zeichnen so, dass sie stehen
-  // bleibt. Safari auf iOS macht das nicht von selbst.
+  // anchor remembers the topmost visible card and, after drawing, moves the page so that the card stays in place. Safari on
+  // iOS does not do that by itself.
   function anchor() {
     if (scrollY <= 0) return () => {};
     const edge = document.querySelector('header').getBoundingClientRect().bottom;
@@ -307,9 +307,9 @@ export function createLog({ root, el, button, api, searchField, spinner, pages, 
       return refresh();
     },
     refresh: () => refresh(),
-    // Von außen (Reiter „Rules“): nur diese Suche, ohne alte Filter.
+    // From outside (“Rules” tab): only this search, without old filters.
     search(q) { ask.kind = ''; ask.you = false; setQuery(q); },
-    // Alle 5 s. Eine Suche liest jedes Mal mehr Log; dann reicht alle 15 s.
+    // Every 5 s. A search reads more of the log each time; then every 15 s is enough.
     tick() {
       ticks = (ticks + 1) % 3;
       if (ticks === 0 || !searching()) refresh(true);

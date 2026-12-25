@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { JWK } from 'jose';
 import { z } from 'zod';
-import { env, jsonFile, log, secretFile } from '../shared/env.ts';
+import { env, jsonFile, log, searchForLog, secretFile } from '../shared/env.ts';
 import { callerOf, reply, serveMcp, surviveStrayRejections } from '../shared/mcp-http.ts';
 import { receiptOf } from '../shared/receipt.ts';
 import { traceOf } from '../shared/trace.ts';
@@ -50,7 +50,7 @@ function build(): McpServer {
         status = error instanceof LoginStop ? error.status : 'failed';
         return reply(status, true);
       } finally {
-        log('find', { agent, query, status });
+        log('find', { agent, query: searchForLog(query), status });
       }
     },
   );

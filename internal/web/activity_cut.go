@@ -5,28 +5,28 @@ import (
 	"time"
 )
 
-// cut sucht die Stelle, an der eine Seite enden darf.
+// cut finds the place where a page may end.
 type cut struct {
-	calls []activityView // neueste zuerst
+	calls []activityView // newest first
 	runs  []run
-	end   bool // dahinter gibt es keine Aufrufe mehr
+	end   bool // there are no calls after these
 }
 
-// run: eine Folge gleichartiger Aufrufe, als Positionen in calls. Einzelne Aufrufe sind Folgen der Länge 1.
+// run: a sequence of similar calls, as positions in calls. A single call is a run of length 1.
 type run struct {
 	at   []int
-	open bool // könnte sich im noch nicht gelesenen Teil fortsetzen
+	open bool // may continue in the part not read yet
 }
 
 func (r run) first() int  { return r.at[0] }
 func (r run) last() int   { return r.at[len(r.at)-1] }
 func (r run) folds() bool { return len(r.at) >= burstMin }
 
-// newCut teilt die passenden Aufrufe in Folgen desselben Agenten mit demselben Ergebnis. Andere Agenten dürfen
-// dazwischenliegen; ein anderes Ergebnis desselben Agenten beendet die Folge. low: so weit zurück ist gelesen.
+// newCut splits the matching calls into runs of one agent with the same outcome. Calls of other agents may lie in
+// between; another outcome of the same agent ends the run. low: the log has been read back to here.
 func newCut(calls []activityView, q activityQuery, low time.Time, end bool) cut {
 	c := cut{calls: calls, end: end}
-	latest := map[string]int{} // Agent -> Folge seines letzten Aufrufs
+	latest := map[string]int{} // agent -> run of its latest call
 	for i, v := range calls {
 		if !q.match(v) {
 			continue
@@ -50,14 +50,14 @@ func newCut(calls []activityView, q activityQuery, low time.Time, end bool) cut 
 	return c
 }
 
-// clean: Zwischen calls[at-1] und calls[at] darf geschnitten werden, weil keine Folge darüber hinwegreicht.
+// clean: a page may end between calls[at-1] and calls[at], because no run crosses it.
 func (c cut) clean(at int) bool {
 	return !slices.ContainsFunc(c.runs, func(r run) bool {
 		return r.first() < at && (r.open || r.folds() && r.last() >= at)
 	})
 }
 
-// count: so viele Einträge stehen auf der Seite, wenn sie vor calls[at] endet.
+// count: how many entries the page has if it ends before calls[at].
 func (c cut) count(at int) int {
 	n := 0
 	for _, r := range c.runs {
@@ -74,9 +74,9 @@ func (c cut) count(at int) int {
 	return n
 }
 
-// after: die erste saubere Stelle mit mindestens n Einträgen davor. Hört das Log auf, ist sein Ende immer sauber.
+// after: the first clean place with at least n entries before it. If the log ends, its end is always clean.
 func (c cut) after(n int) (int, bool) {
-	// count wächst mit at, darum reicht es, ab der ersten passenden Stelle nach einer sauberen zu suchen.
+	// count grows with at, so it is enough to look for a clean place from the first one that fits.
 	lo, hi := 1, len(c.calls)+1
 	for lo < hi {
 		if mid := (lo + hi) / 2; c.count(mid) >= n {
@@ -88,7 +88,7 @@ func (c cut) after(n int) (int, bool) {
 	for at := lo; at <= len(c.calls); at++ {
 		if c.clean(at) && (at < len(c.calls) || !c.end) {
 			if c.end && c.count(len(c.calls)) == c.count(at) {
-				return len(c.calls), true // dahinter passt nichts mehr, also gibt es auch keine leere Seite
+				return len(c.calls), true // nothing matches after this, so there is no empty page either
 			}
 			return at, true
 		}
@@ -96,8 +96,8 @@ func (c cut) after(n int) (int, bool) {
 	return len(c.calls), c.end
 }
 
-// last: die letzte saubere Stelle, wenn nicht weitergelesen wird. Gibt es keine, weil eine einzige Folge alles
-// überspannt, wird sie hier geteilt; items sagt das dazu.
+// last: the last clean place when reading stops. If there is none because one run spans everything, that run is
+// split here, and items marks it as open.
 func (c cut) last() int {
 	for at := len(c.calls); at > 0; at-- {
 		if c.clean(at) {
@@ -107,7 +107,8 @@ func (c cut) last() int {
 	return len(c.calls)
 }
 
-// items: die Einträge vor calls[at]. Jede Folge steht, wo ihr neuester Aufruf steht; kurze zerfallen in einzelne.
+// items: the entries before calls[at]. A run stands where its newest call stands; short runs fall apart into
+// single calls.
 func (c cut) items(at int) []activityView {
 	slot := make([]*activityView, at)
 	for _, r := range c.runs {
@@ -142,7 +143,7 @@ func (c cut) pick(r run) []activityView {
 	return out
 }
 
-// burst: die Aufrufe der Folge, deren ältester id heißt, einzeln.
+// burst: the single calls of the run whose oldest call has this id.
 func (c cut) burst(id string) activityPage {
 	for _, r := range c.runs {
 		g := c.pick(r)

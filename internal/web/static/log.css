@@ -1,0 +1,110 @@
+/* The log. Segments, search, pills and the look of a call are shared with the “Rules” tab. */
+.seg { display: flex; padding: 3px; margin: 6px 0 4px; border-radius: 12px; background: color-mix(in srgb, var(--text) 8%, transparent); }
+.seg button { flex: 1; min-height: 36px; padding: 4px 8px; border: 0; border-radius: 9px; background: none; color: var(--soft); font-size: .92rem; font-weight: 600; }
+.seg button[aria-pressed="true"] { background: var(--card); color: var(--text); box-shadow: 0 1px 4px #00000026; }
+.day { margin: 18px 4px 6px; font-size: .8rem; font-weight: 650; color: var(--soft); text-transform: uppercase; letter-spacing: .05em; }
+.calls { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+.call { padding: 12px 14px 13px; border-top: 1px solid var(--line); }
+.call:first-child { border-top: 0; }
+.call-top { display: flex; align-items: baseline; gap: 8px; margin-bottom: 9px; font-size: .92rem; }
+.call-top small { color: var(--soft); font-size: .82rem; min-width: 0; }
+.call-top time { margin-left: auto; color: var(--soft); font-size: .82rem; font-variant-numeric: tabular-nums; }
+.call .dot { align-self: center; }
+.call .outcome { font-weight: 650; }
+/* Colours of the outcomes, the same in rows, rules and filters: green yes, red no, orange failed. Strong with a filled
+   dot means the user decided; lighter with a ring means a rule did. Text is above 4.5:1 everywhere. */
+.tone { --tone: var(--soft); --strong: var(--tone); }
+.tone.approved, .tone.ok { --tone: var(--ok); }
+.tone.auto-approved { --tone: var(--ok-soft); --strong: var(--ok); }
+.tone.denied, .tone.no { --tone: var(--danger); }
+.tone.auto-blocked { --tone: var(--danger-soft); --strong: var(--danger); }
+.tone.failed { --tone: var(--failed); }
+.tone.open { --tone: var(--accent); }
+.tone.warn { --tone: var(--warn); }
+.tone .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--tone); }
+.tone.auto-approved .dot, .tone.auto-blocked .dot { background: none; border: 2px solid var(--tone); }
+.tone .outcome { color: var(--tone); }
+.tone.event .outcome { color: var(--text); }
+/* Axes as in the panel, only smaller. A tap on a step searches for it. */
+.call .axis { display: grid; grid-template-columns: 2.9rem minmax(0, 1fr); gap: 8px; margin-top: 7px; }
+.call .axis > span { padding-top: 3px; font-size: .8rem; font-weight: 600; color: var(--soft); }
+.call .chip { display: inline-block; min-height: 0; padding: 2px 9px; border: 1px solid var(--line); border-radius: 13px; font-size: .82rem; line-height: 1.4; color: var(--soft); white-space: normal; overflow-wrap: anywhere; }
+.call button.chip::after { content: ""; position: absolute; inset: -5px -1px; }
+.call button.chip { position: relative; background: none; }
+.call button.chip.on { background: var(--accent); }
+.call .chip.on { color: var(--on-accent); border-color: var(--accent); }
+.call .chip.claimed { border-style: dashed; }
+.call .chips { gap: 5px 2px; }
+.call .chosen { margin: 9px 0 0; font-size: .88rem; font-weight: 600; overflow-wrap: anywhere; }
+.call .why { margin: 6px 0 0; font-size: .85rem; color: var(--soft); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.call .why.note { display: block; }
+.covered { list-style: none; margin: 10px 0 0 4px; padding: 2px 0 0 12px; border-left: 2px solid var(--line); }
+.covered li { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; font-size: .85rem; }
+.covered li > span:nth-child(2) { min-width: 0; overflow-wrap: anywhere; }
+.covered .dot { align-self: flex-start; margin-top: .45em; }
+.covered li > span:nth-child(2) { flex: 1; }
+.covered .covered { margin-top: 6px; }
+.covered small { display: block; color: var(--soft); }
+.covered time { margin-left: auto; color: var(--soft); font-size: .82rem; font-variant-numeric: tabular-nums; }
+.by-rule { margin: 8px 0 0; font-size: .85rem; color: var(--soft); overflow-wrap: anywhere; }
+
+/* Search and filters above the list */
+.search { margin: 6px 0 10px; }
+.search input { margin: 0; min-height: 44px; padding: 8px 12px 8px 38px; border-color: transparent; -webkit-appearance: none; appearance: none;
+  background: color-mix(in srgb, var(--text) 8%, transparent); }
+/* The magnifier is made of two shapes, because the CSP allows no data: images. */
+.search { position: relative; }
+.search::before, .search::after { content: ""; position: absolute; pointer-events: none; }
+.search::before { left: 14px; top: 14px; width: 12px; height: 12px; border: 2px solid var(--soft); border-radius: 50%; }
+.search::after { left: 24px; top: 26px; width: 7px; height: 2px; border-radius: 1px; background: var(--soft); transform: rotate(45deg); transform-origin: 0 50%; }
+.search input { padding-right: 46px; }
+.search input::-webkit-search-cancel-button { display: none; }
+.search .clear { position: absolute; right: 0; top: 0; width: 44px; height: 44px; min-height: 44px; padding: 0; margin: 0; border: 0; background: none; }
+.search .clear::before { content: ""; position: absolute; inset: 13px; border-radius: 50%; background: var(--soft); }
+.search .clear::after { content: ""; position: absolute; inset: 18px; background: linear-gradient(45deg, transparent 42%, var(--card) 42% 58%, transparent 58%), linear-gradient(-45deg, transparent 42%, var(--card) 42% 58%, transparent 58%); }
+.search input:placeholder-shown ~ .clear { display: none; }
+/* Can be swiped sideways up to the edge of the screen. */
+.pills { display: flex; gap: 8px; margin: 8px -16px 0; padding: 4px 16px; overflow-x: auto; overscroll-behavior-x: contain; scroll-padding-inline: 16px; scrollbar-width: none; }
+.pills::-webkit-scrollbar { display: none; }
+.pills button { flex: none; position: relative; min-height: 34px; padding: 4px 13px; border-radius: 17px; font-size: .88rem; font-weight: 600; color: var(--soft); white-space: nowrap; }
+.pills button::after { content: ""; position: absolute; inset: -5px -3px; }
+.pills .tone { display: inline-flex; align-items: center; gap: 7px; }
+.pills button[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--card); }
+.pills .tone[aria-pressed="true"] { background: var(--tone); border-color: var(--tone); color: var(--on-accent); }
+.pills .tone[aria-pressed="true"] .dot { background: currentColor; }
+.pills .tone.auto-approved[aria-pressed="true"], .pills .tone.auto-blocked[aria-pressed="true"] { background: color-mix(in srgb, var(--tone) 16%, var(--card)); border-color: var(--strong); color: var(--strong); box-shadow: inset 0 0 0 1px var(--strong); }
+.pills .tone.auto-approved[aria-pressed="true"] .dot, .pills .tone.auto-blocked[aria-pressed="true"] .dot { background: none; border-color: currentColor; }
+.pills .tone.event[aria-pressed="true"] { color: var(--card); }
+.log-list { transition: opacity .15s; }
+/* Only after a moment, otherwise every quick answer makes it flicker. */
+.log-list.stale { opacity: .5; transition-delay: .2s; }
+.log-list > .none { margin: 18px 4px; }
+.more-calls { display: block; width: 100%; margin-top: 14px; color: var(--accent); }
+/* End of the list: loading, failed or done. Fixed height while loading, so that nothing jerks. */
+.log-list { overflow-anchor: none; }
+.log-foot { min-height: 64px; text-align: center; overflow-anchor: none; }
+.log-loading svg { display: block; width: 24px; height: 24px; margin: 20px auto 0; color: var(--soft); stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; }
+.log-failed button { margin-top: 2px; font-weight: 600; }
+/* Many calls of the same kind in one row */
+.unfold { min-height: 40px; margin: 6px 0 -8px -8px; padding: 6px 8px; font-size: .9rem; font-weight: 600; }
+.burst-calls { list-style: none; margin: 10px 0 2px; padding: 0; font-size: .83rem; }
+.call .plus { align-self: center; font-size: .82rem; }
+.burst-calls li { display: flex; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.burst-calls time { flex: none; color: var(--soft); font-variant-numeric: tabular-nums; }
+.burst-calls span { min-width: 0; }
+.burst-calls small { display: block; color: var(--soft); }
+.source { margin: 14px 4px 0; font-size: .8rem; color: var(--soft); text-align: center; }
+#log .empty { padding: 12vh 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .call.live .dot { animation: pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+}
+
+/* Parameters in the log, shown like the arguments of a request. */
+.call .params { margin-top: 8px; font-size: .85rem; }
+.call .params summary { cursor: pointer; color: var(--soft); }
+.call .params dl { margin-top: 6px; }
+.call .params dl > div { background: var(--code); border-radius: 10px; padding: 6px 10px; margin-bottom: 6px; }
+.call .params dt { display: flex; justify-content: space-between; gap: 8px; color: var(--soft); font-size: .8rem; }
+.call .params dd { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, monospace; }
+.call .params .hint { margin: 4px 0 0; color: var(--soft); }

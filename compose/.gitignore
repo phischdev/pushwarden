@@ -10,3 +10,4 @@ login.agents
 login.agents.yaml
 login.agents.yaml.new
 e2e/login-data/
+.gateway-stale

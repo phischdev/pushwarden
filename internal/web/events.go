@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,16 +11,17 @@ import (
 	"time"
 
 	"github.com/phischdev/pushwarden/internal/airlock"
+	"github.com/phischdev/pushwarden/internal/store"
 )
 
 const (
-	// maxStreams je Sitzung: genug für mehrere Tabs, und tote Verbindungen häufen sich nicht.
+	// maxStreams per session: enough for several tabs, while dead connections do not pile up.
 	maxStreams   = 4
 	pingEvery    = 20 * time.Second
 	writeTimeout = 10 * time.Second
 )
 
-// Events sagt offenen Seiten „neu laden“. Inhalte gehen nie über diesen Weg.
+// Events tells open pages to reload. Content never travels this way.
 type Events struct {
 	mu     sync.Mutex
 	closed bool
@@ -30,13 +32,13 @@ type stream struct {
 	session string
 	changed chan struct{}
 	done    chan struct{}
-	// full, vor dem Schließen von done gesetzt: Die Verbindung musste einer neueren weichen.
+	// full is set before done is closed: the connection had to make room for a newer one.
 	full bool
 }
 
 func NewEvents() *Events { return &Events{subs: map[string][]*stream{}} }
 
-// Changed weckt alle offenen Seiten und blockiert nie.
+// Changed wakes all open pages and never blocks.
 func (e *Events) Changed() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -59,7 +61,7 @@ func (e *Events) EndSession(id string) {
 	delete(e.subs, id)
 }
 
-// Close beendet alle Verbindungen und nimmt keine neuen an. Sonst wartete das Beenden des Servers darauf.
+// Close ends all connections and accepts no new ones. Otherwise the server would wait for them when it shuts down.
 func (e *Events) Close() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -72,7 +74,7 @@ func (e *Events) Close() {
 	}
 }
 
-// add lässt die älteste Verbindung weichen: Nach dem Aufwachen eines iPhones ist sie meist schon tot.
+// add drops the oldest connection: after an iPhone wakes up, that one is usually dead already.
 func (e *Events) add(session string) (*stream, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -115,21 +117,24 @@ func (a *App) stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer a.cfg.Events.remove(s)
-	// Die Sitzung kann zwischen Prüfung und Eintragung beendet worden sein.
-	if _, err := a.cfg.Auth.session(r); err != nil {
+	// The session may have ended between the check and the registration.
+	if _, err := a.cfg.Auth.session(r); errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusUnauthorized, "not signed in")
 		return
+	} else if err != nil {
+		a.fail(w, err)
+		return
 	}
-	// WriteTimeout des Servers gilt für die ganze Antwort und beendete die Verbindung nach einer
-	// Minute. Stattdessen hat jeder einzelne Schreibvorgang eine Frist.
+	// The server's WriteTimeout covers the whole response and would end the connection after a minute. Instead
+	// every single write has a deadline.
 	rc := http.NewResponseController(w)
 	send := func(text string) bool {
 		return rc.SetWriteDeadline(time.Now().Add(writeTimeout)) == nil && writeAll(w, text) && rc.Flush() == nil
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
-	const reload = "data: neu\n\n"
-	// Gleich einmal neu laden: Was vor dem Verbinden geschah, hat niemand gemeldet.
+	const reload = "data: new\n\n"
+	// Reload once right away: nobody reported what happened before the connection.
 	if !send("retry: 2000\n" + reload) {
 		return
 	}
@@ -142,10 +147,10 @@ func (a *App) stream(w http.ResponseWriter, r *http.Request) {
 		case <-s.changed:
 			ok = send(reload)
 		case <-ping.C:
-			ok = send(": da\n\n")
+			ok = send(": here\n\n")
 		case <-s.done:
 			if s.full {
-				send("event: voll\ndata: 1\n\n")
+				send("event: full\ndata: 1\n\n")
 			}
 			return
 		case <-end.C:
@@ -161,8 +166,8 @@ func writeAll(w io.Writer, s string) bool {
 	return err == nil
 }
 
-// Watch reicht src durch und meldet, sobald sich die offenen Anfragen oder die Erreichbarkeit ändern.
-// watch.Run meldet nur Neues; hier fällt auch auf, was abgelaufen oder anderswo entschieden ist.
+// Watch passes src through and reports when the open requests or Airlock's availability change. watch.Run reports
+// only new requests; this also notices what expired or was decided elsewhere.
 func (e *Events) Watch(src Source) Source { return &watched{src: src, events: e} }
 
 type watched struct {
@@ -177,7 +182,7 @@ func (w *watched) Pending(ctx context.Context) ([]airlock.Request, error) {
 	if ctx.Err() != nil {
 		return reqs, err
 	}
-	now := "weg"
+	now := "down"
 	if err == nil {
 		ids := make([]string, len(reqs))
 		for i, r := range reqs {

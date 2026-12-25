@@ -51,19 +51,19 @@ func TestPolicy(t *testing.T) {
 		deny bool
 		want bool
 	}{
-		{"tv:elevated", shot, false, true}, // Freigabe folgt includes
-		{"tv:elevated", shot, true, false}, // Sperre nicht
-		{"tv:read", apk, false, false},     // nach unten nie
-		{"tv", foo, false, false},          // nicht Eingeordnetes öffnet keine Freigabe
-		{"tv", foo, true, true},            // gesperrt werden kann es
-		{"tv", apk, false, true},           // der Dienst deckt alles Eingeordnete
+		{"tv:elevated", shot, false, true}, // an approval follows includes
+		{"tv:elevated", shot, true, false}, // a block does not
+		{"tv:read", apk, false, false},     // never downwards
+		{"tv", foo, false, false},          // no approval opens unsorted tools
+		{"tv", foo, true, true},            // but they can be blocked
+		{"tv", apk, false, true},           // the service covers everything sorted
 		{"tv:elevated", apk, true, true},
 	} {
 		if p.Covers(c.node, c.t, c.deny) != c.want {
 			t.Errorf("%s %s deny=%v", c.node, c.t.Original, c.deny)
 		}
 	}
-	// Ohne tool_groups gibt es keinen Baum.
+	// Without tool_groups there is no tree.
 	c = newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"agents":["a"],"tools":[{"name":"x"}]}`)
 	})

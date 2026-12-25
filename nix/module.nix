@@ -1,25 +1,28 @@
-# NixOS-Modul für den ganzen Warden: Airlock, Freigabe-App, Netze, Relais, Probe-Server. Aufbau: realm/compose.yaml.
+# NixOS module for all of Warden: Airlock, approval app, networks, relays, demo server. Layout: realm/compose.yaml.
 #
-# Absichtlich klein: Airlock wird mit seiner eigenen Konfigurationsdatei eingestellt, samt Diensten und Ebenen
-# (tool_groups) und Agenten; Warden übersetzt daran nichts. Geheimnisse legt der Aufrufer ab (z. B. sops-nix); das Modul kennt nur Pfade.
+# Small on purpose: Airlock is configured with its own configuration file, including services, levels (tool_groups) and
+# agents; Warden translates nothing there. The caller provides the secrets (sops-nix, for example); the module knows only paths.
 self:
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.warden;
   stateDir = "/var/lib/realms/warden";
-  image = import ./image.nix { inherit pkgs; quelle = self; };
+  image = import ./image.nix { inherit pkgs; repo = self; };
   relayImage = import ./relay-image.nix { inherit pkgs; };
   airlock = import ./airlock.nix { inherit pkgs; };
 
-  # Als echte Datei (mode): Docker folgt im Build-Ordner keinem Verweis in den Nix-Store.
-  buildFiles = [ "airlock/Dockerfile" ] ++ map (n: "airlock/${n}.patch") airlock.patches
-    ++ [ "probe/Dockerfile" "probe/package.json" "probe/package-lock.json" "probe/server.mjs" ];
+  # What Docker builds on the server
+  airlockFiles = [ "Dockerfile" "series" ] ++ map (n: "${n}.patch") airlock.patches;
+  probeFiles = [ "Dockerfile" "package.json" "package-lock.json" "server.mjs" ];
+  buildFiles = map (n: "airlock/${n}") airlockFiles ++ map (n: "probe/${n}") probeFiles;
   source = name: ../realm + "/${name}";
+  imageTag = import ./image-tag.nix { inherit lib; };
 
   composeFile = pkgs.writeText "warden-compose.yaml" (builtins.replaceStrings
-    [ "@domain@" "@airlockEnv@" "@appEnv@" "@airlockConfig@" "@network@" "@upstream@" "@agentAliases@" ]
+    [ "@domain@" "@airlockEnv@" "@appEnv@" "@airlockConfig@" "@network@" "@upstream@" "@agentAliases@" "@airlockTag@" "@probeTag@" ]
     [ cfg.domain cfg.files.airlockEnv cfg.files.appEnv cfg.files.airlockConfig cfg.upstream.network cfg.upstream.address
-      (builtins.toJSON cfg.upstream.agentRelayAliases) ]
+      (builtins.toJSON cfg.upstream.agentRelayAliases)
+      "${builtins.substring 0 7 airlock.rev}-${imageTag ../realm/airlock airlockFiles}" (imageTag ../realm/probe probeFiles) ]
     (builtins.readFile ../realm/compose.yaml));
   compose = "docker compose -p warden -f /etc/realms/warden/compose.yaml" + lib.concatMapStrings (f: " -f ${f}") cfg.extraCompose;
   path = description: lib.mkOption { type = lib.types.str; inherit description; };
@@ -28,33 +31,33 @@ in
   imports = [ ./login.nix (import ./render.nix self) ];
 
   options.services.warden = {
-    enable = lib.mkEnableOption "Warden (Airlock und Freigabe-App)";
+    enable = lib.mkEnableOption "Warden (Airlock and the approval app)";
     domain = lib.mkOption {
       type = lib.types.str;
-      description = "Name der Freigabe-App. Passkeys, Pushes und die App auf dem Home-Bildschirm hängen daran: nie ändern.";
+      description = "Host name of the approval app. Passkeys, pushes and the app on the home screen are bound to it: never change it.";
     };
     airlockConfig = lib.mkOption {
       type = lib.types.nullOr lib.types.path;
       default = null;
-      description = "Airlocks eigene airlock.yaml, mit tool_groups und agents. Entfällt mit render.enable.";
+      description = "Airlock's own airlock.yaml, with tool_groups and agents. Not needed with render.enable.";
     };
-    harmlessFile = lib.mkOption { type = lib.types.path; description = "Werkzeuge, die Warden als harmlos anzeigt, je Zeile eins."; };
-    upstream.network = path "Docker-Netz mit dem MCP-Server und den Agenten in Containern.";
-    upstream.address = path "MCP-Server dahinter, Name:Port in diesem Netz.";
+    harmlessFile = lib.mkOption { type = lib.types.path; description = "Tools that Warden shows as harmless, one per line."; };
+    upstream.network = path "Docker network with the MCP server and the agents that run in containers.";
+    upstream.address = path "The MCP server in that network, name:port.";
     upstream.agentRelayAliases = lib.mkOption {
       type = lib.types.listOf (lib.types.strMatching "[a-z0-9][a-z0-9.-]*");
       default = [ ];
       example = [ "gateway" ];
-      description = "Weitere Namen, unter denen Agenten im Netz upstream Airlock erreichen (Durchreiche agents-relay). Für Agenten, deren Konfiguration schon einen anderen Namen nennt.";
+      description = "More names under which agents in the upstream network reach Airlock (through agents-relay). For agents whose configuration already names another host.";
     };
-    files.airlockConfig = path "Fertige airlock.yaml zur Laufzeit (Inhalt: renderedConfig, Hashes eingesetzt), lesbar für UID 10010.";
-    files.airlockEnv = path "MANAGEMENT_API_SECRET, WARDEN_HOOK_TOKEN und was airlock.yaml sonst braucht.";
+    files.airlockConfig = path "The finished airlock.yaml at runtime (renderedConfig with the hashes filled in), readable for UID 10010.";
+    files.airlockEnv = path "MANAGEMENT_API_SECRET, WARDEN_HOOK_TOKEN and whatever else airlock.yaml needs.";
     files.appEnv = path "WARDEN_AIRLOCK_SECRET, WARDEN_HOOK_TOKEN.";
-    extraCompose = lib.mkOption { type = lib.types.listOf lib.types.path; default = [ ]; internal = true; description = "Weitere Compose-Dateien, von Teilen wie nix/login.nix."; };
-    extraImages = lib.mkOption { type = lib.types.listOf lib.types.path; default = [ ]; internal = true; description = "Images dazu."; };
+    extraCompose = lib.mkOption { type = lib.types.listOf lib.types.path; default = [ ]; internal = true; description = "More Compose files, from parts such as nix/login.nix."; };
+    extraImages = lib.mkOption { type = lib.types.listOf lib.types.path; default = [ ]; internal = true; description = "The images for them."; };
     renderedConfig = lib.mkOption {
       type = lib.types.str; readOnly = true;
-      description = "airlock.yaml, wie sie ist; darin ersetzt der Aufrufer nur noch die Hashes.";
+      description = "airlock.yaml as it is; the caller only fills in the hashes.";
     };
   };
 
@@ -63,38 +66,36 @@ in
 
     assertions = [{
       assertion = cfg.render.enable || cfg.airlockConfig != null;
-      message = "services.warden: airlockConfig setzen oder render.enable.";
+      message = "services.warden: set airlockConfig or render.enable.";
     } {
       assertion = cfg.render.enable || lib.hasInfix "session_id_key:" cfg.renderedConfig;
-      message = "services.warden: airlock.yaml braucht server.session_id_key (eigener Zufallswert, z. B. \"\${SESSION_ID_KEY}\" aus files.airlockEnv). Sonst überstehen Regeln für eine Session keinen Neustart.";
-    } {
-      assertion = lib.hasInfix "image: warden-airlock:${builtins.substring 0 7 airlock.rev}-" (builtins.readFile ../realm/compose.yaml);
-      message = "services.warden: Image-Tag in realm/compose.yaml passt nicht zum Airlock-Commit im Dockerfile.";
+      message = "services.warden: airlock.yaml needs server.session_id_key (a random value of its own, e.g. \"\${SESSION_ID_KEY}\" from files.airlockEnv). Without it, rules for a session do not survive a restart.";
     }];
-    # Ohne gültige Airlock-Konfiguration kein neues System.
+    # Without a valid Airlock configuration there is no new system.
     system.checks = lib.optional (!cfg.render.enable) (airlock.configCheck cfg.renderedConfig);
 
+    # mode makes them real files: in a build folder, Docker follows no link into the Nix store.
     environment.etc = lib.listToAttrs (map
       (name: lib.nameValuePair "realms/warden/${name}" { source = source name; mode = "0444"; }) buildFiles) // {
-      "realms/warden/harmlos" = { source = cfg.harmlessFile; mode = "0444"; };
+      "realms/warden/harmless" = { source = cfg.harmlessFile; mode = "0444"; };
       "realms/warden/compose.yaml".source = composeFile;
-      # Abnahme: sudo bash /etc/realms/warden/test-airlock.sh
+      # Acceptance test: sudo bash /etc/realms/warden/test-airlock.sh
       "realms/warden/test-airlock.sh".source = ../realm/test-airlock.sh;
-      # Harmlose Test-Anfrage aufs Handy: sudo bash /etc/realms/warden/anfrage.sh
-      "realms/warden/anfrage.sh".source = ../realm/anfrage.sh;
+      # A harmless test request to your phone: sudo bash /etc/realms/warden/test-request.sh
+      "realms/warden/test-request.sh".source = ../realm/test-request.sh;
     };
 
-    # Nutzer ohne Konto auf dem Host, gleich in compose.yaml, Dockerfile und image.nix.
+    # Users without an account on the host; the same numbers as in compose.yaml, Dockerfile and image.nix.
     systemd.tmpfiles.rules = [
       "d ${stateDir} 0755 root root -"
-      # Protokoll mit den Argumenten der Aufrufe
+      # The audit log with the arguments of the calls
       "d ${stateDir}/airlock 0700 10010 10010 -"
-      # Passkeys, Sitzungen, Push-Anmeldungen und der Push-Schlüssel
+      # Passkeys, sessions, push subscriptions and the push key
       "d ${stateDir}/warden 0700 10011 10011 -"
     ];
 
     systemd.services.realm-warden = {
-      description = "Warden-Realm (Airlock und Freigabe-App)";
+      description = "Warden realm (Airlock and approval app)";
       wantedBy = [ "multi-user.target" ];
       after = [ "docker.service" "network-online.target" ];
       requires = [ "docker.service" ];
@@ -104,17 +105,17 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        # Beim ersten Mal baut Docker Airlock samt better-sqlite3 aus dem Quelltext (mehrere Minuten).
+        # The first time, Docker builds Airlock including better-sqlite3 from source (several minutes).
         TimeoutStartSec = "20min";
       };
-      # --wait: der Dienst gilt erst als gestartet, wenn Airlock gesund ist. Sonst bliebe eine abgelehnte Konfiguration
-      # (Container startet endlos neu) unbemerkt.
+      # --wait: the service counts as started only once Airlock is healthy. Otherwise nobody would notice a rejected
+      # configuration (the container restarts forever).
       script = ''
         docker load -q -i ${image}
         docker load -q -i ${relayImage}
         ${lib.concatMapStringsSep "\n" (i: "docker load -q -i ${i}") cfg.extraImages}
-        # Ohne --build: gebaut wird nur, wenn das Image fehlt (der Airlock-Bau braucht kurz 3 GB Platte). Nach einer
-        # Änderung an airlock/ oder probe/ deshalb das Tag in compose.yaml erhöhen.
+        # Without --build, Docker builds only images that are missing (building Airlock takes 3 GB of disk for a while).
+        # The tags in compose.yaml are hashes of airlock/ and probe/, so a change there always means a missing image.
         ${compose} up -d --remove-orphans --wait --wait-timeout 180
       '';
       preStop = "${compose} down";

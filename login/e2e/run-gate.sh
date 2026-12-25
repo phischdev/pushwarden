@@ -5,7 +5,7 @@ if [ "${PART:-1}" = 1 ]; then
 echo "== gate"
 LOGIN='{"entry":"simple","website":"https://shop.test"}'; tenmin='{"grant":{"scope":"call","duration_ms":600000}}'
 no_grants() { for id in $(mg GET /hitl/grants | jq -r '.grants[].id'); do mg DELETE /hitl/grants/$id >/dev/null; done; }
-check "agent-a sees" "$(call agent-a "$H" liste)" "200 browser-login_find, browser-login_login, secrets_search"
+check "agent-a sees" "$(call agent-a "$H" list)" "200 browser-login_find, browser-login_login, secrets_search"
 check "agent-a asks the store directly" "$(call agent-a "$H" secrets/get "$LOGIN")" "not available"
 same "find: exact name and website" "$(call agent-a "$H" browser-login/find '{"query":"SIMPLE"}')" "200 $LOGIN"
 check "other agent has no browser" "$(login other "$O" simple)" no_browser_for_agent
@@ -59,7 +59,7 @@ fresh
 echo "== login browser and the network"
 NODE=node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 at() { docker run --rm --network "container:wl-$1-1" -e NODE_TLS_REJECT_UNAUTHORIZED=0 -v "$PWD/bot:/bot:ro" $NODE node --no-warnings -e "$2"; }
-nav() { at login-browser-net "import('/bot/cdp.mjs').then(async m=>{const c=await m.verbinde('http://127.0.0.1:9222');const {targetId}=await c.ruf('Target.createTarget',{url:'about:blank'});const s=await c.an(targetId);const r=await c.ruf('Page.navigate',{url:'$1'},s);console.log(r.errorText??'LOADED');await c.ruf('Target.closeTarget',{targetId});process.exit(0)})"; }
+nav() { at login-browser-net "import('/bot/cdp.mjs').then(async m=>{const c=await m.connect('http://127.0.0.1:9222');const {targetId}=await c.send('Target.createTarget',{url:'about:blank'});const s=await c.attach(targetId);const r=await c.send('Page.navigate',{url:'$1'},s);console.log(r.errorText??'LOADED');await c.send('Target.closeTarget',{targetId});process.exit(0)})"; }
 refused() { $DC logs --no-log-prefix login-egress | grep -F "\"$1\"" | jq -r .reason | tail -1; }
 same "public site" "$(nav https://shop.test/login)" LOADED
 same "private site: control, egress itself can reach it" "$(at login-egress 'fetch("https://inside.test/").then(async r=>console.log(await r.text()),e=>console.log(e.cause?.code))')" INSIDE
@@ -75,10 +75,10 @@ echo "== three rejections pause the entry"
 approver 400 & for i in 1 2 3; do login agent-a "$H" injection >/dev/null; done; check "fourth try" "$(login agent-a "$H" injection)" paused_after_failures
 n() { $DC logs --no-log-prefix site | grep -c '"what":"password","result":false'; }; a=$(n); w=; for i in 1 2 3 4 5; do login agent-a "$H" parallel >/dev/null & w="$w $!"; done; wait $w; same "five at once: passwords sent" "$(($(n)-a))" 3
 echo "== secrets elsewhere, while a spy watches the agent's browser"
-agent_page https://shop.test/login clear >/dev/null; spy() { bot /bot/lauscher.mjs http://10.231.2.10:9223 live; }; spy > /tmp/wl2 & spy=$!
+agent_page https://shop.test/login clear >/dev/null; spy() { bot /bot/eavesdropper.mjs http://10.231.2.10:9223 live; }; spy > /tmp/wl2 & spy=$!
 ( for _ in $(seq 25); do IN browser-login sh -c 'for i in 1 2 3 4; do cat /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null; sleep .3; done' | tr '\0' '\n'; ps -eo args; done > /tmp/wlp ) &
 for e in simple totp passkey; do same "login $e" "$(login agent-a "$H" "$e")" "200 logged_in"; done; bot -e "require('fs').writeFileSync('/tmp/spy-stop','')"; wait $spy; same "spy saw" "$(jq -c .passwordSeen /tmp/wl2)" "[]"; same "  it watched the hand-over tabs" "$([ "$(jq .tabs /tmp/wl2)" -ge 4 ] && echo yes)" yes
-spy > /tmp/wl2 & spy=$!; sleep 2; bot /bot/lauscher.mjs http://10.231.2.10:9223 control; bot -e "require('fs').writeFileSync('/tmp/spy-stop','')"; wait $spy; same "  control: it would have noticed" "$(jq -c '.passwordSeen|sort' /tmp/wl2)" '["field","network","script"]'
+spy > /tmp/wl2 & spy=$!; sleep 2; bot /bot/eavesdropper.mjs http://10.231.2.10:9223 control; bot -e "require('fs').writeFileSync('/tmp/spy-stop','')"; wait $spy; same "  control: it would have noticed" "$(jq -c '.passwordSeen|sort' /tmp/wl2)" '["field","network","script"]'
 hits() { [ "$(wc -c < "$1")" -gt 12 ] || { echo "empty capture"; return; }; local n=0 v; while read -r v; do n=$((n + $(grep -caF -- "$v" "$1"))); done < <(jq -r '.[]' data/canaries.json); echo "$n hits"; }
 $DC logs > /tmp/wll 2>&1; same "logs of all containers" "$(hits /tmp/wll)" "0 hits"; same "process lists and environments" "$(hits /tmp/wlp)" "0 hits"; check "  control: the service is in them" "$(grep -m1 -a OWN_BROWSER /tmp/wlp)" OWN_BROWSER
 $DC exec -T -u root airlock sh -c 'cat /data/*' </dev/null > /tmp/wla; same "Airlock audit log" "$(hits /tmp/wla)" "0 hits"; same "  control: entry name is in it" "$([ "$(grep -ac '"name":"passkey"' /tmp/wla)" -gt 0 ] && echo yes)" yes

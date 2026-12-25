@@ -1,0 +1,54 @@
+/* Rules: like a call in the log, plus time left and buttons. */
+.rule .call-top time { color: var(--text); font-weight: 600; }
+.call.rule .chips small { align-self: center; padding-left: 6px; color: var(--soft); font-size: .8rem; }
+.rule-foot { display: flex; align-items: center; gap: 2px; margin: 6px -8px -8px 0; }
+.rule-foot small { flex: 1; min-width: 0; color: var(--soft); font-size: .8rem; }
+.rule-foot button { flex: none; min-height: 40px; padding: 6px 10px; font-size: .9rem; font-weight: 600; }
+/* Clients */
+.clients .node-name small { display: block; font-weight: 400; }
+.clients .node-head time { flex: none; color: var(--soft); font-size: .82rem; }
+.client-part { margin: 4px 0 12px; }
+.client-part h3 { margin: 0 0 4px; font-size: .8rem; font-weight: 600; color: var(--soft); }
+.client-part ul { list-style: none; margin: 0; padding: 0; font-size: .9rem; }
+.client-part li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; padding: 4px 0; }
+.client-part li > span:not(.dot) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.client-part li small { flex: none; color: var(--soft); font-size: .82rem; }
+.client-part li .groups { flex: 1 0 100%; overflow-wrap: anywhere; }
+.client-foot { display: flex; justify-content: space-between; margin: 0 -8px; }
+.client-foot button { padding: 6px 8px; min-height: 40px; font-size: .9rem; font-weight: 600; }
+.node-head .paused { color: var(--danger); font-weight: 650; }
+.client .notice { margin: 0 0 10px; padding: 8px 12px; font-size: .88rem; }
+/* A block takes the effect from this approval. A tap shows the block. */
+.notice.clash { display: flex; justify-content: space-between; gap: 10px; width: 100%; min-height: 40px; align-items: center; margin: 10px 0 0; padding: 7px 12px; font-size: .86rem; font-weight: 600; text-align: left; }
+.call { transition: background .4s; }
+.call.shown { background: color-mix(in srgb, var(--danger) 14%, var(--card)); }
+/* No rules */
+#rules .rest { padding: 22vh 12px 0; text-align: center; color: var(--soft); }
+.rule-foot.fixed { margin: 10px 0 0; gap: 6px; color: var(--soft); }
+.rule-foot.fixed svg { flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+#rules .none { margin: 18px 4px; }
+
+/* Catalog: a tree of services, groups and tools. */
+.nodes { list-style: none; margin: 0; padding: 0; }
+.nodes.tree { margin-top: 12px; }
+.node { border-top: 1px solid var(--line); }
+.nodes.tree > .node:first-child { border-top: 0; }
+.node-head { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 46px; padding: 8px 14px; border: 0; border-radius: 0; background: none; text-align: left; }
+.node-head .turn { flex: none; width: 10px; color: var(--soft); font-weight: 600; transition: transform .15s; }
+.node-head[aria-expanded="true"] .turn { transform: rotate(90deg); }
+.kind { flex: none; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; color: var(--soft); }
+.kind.service { width: 21px; height: 21px; color: var(--accent); }
+.kind.tool { width: 15px; height: 15px; }
+.node-name { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.node .nodes .node-name { font-weight: 500; }
+.node-head small { flex: none; color: var(--soft); font-size: .82rem; }
+.node-body { padding: 0 14px 12px 32px; }
+.node-body > .nodes { margin: 8px -14px -12px -18px; }
+.node-body > .nodes:first-child { margin-top: 0; }
+.about { margin: 0 0 8px; font-size: .88rem; color: var(--soft); overflow-wrap: anywhere; }
+.unsorted { margin-top: 12px; }
+.unsorted summary { color: inherit; font-weight: 650; }
+.unsorted ul { list-style: none; margin: 8px 0 0; padding: 0; font-size: .86rem; }
+.unsorted li { padding: 6px 0; overflow-wrap: anywhere; }
+.unsorted li span { display: block; opacity: .85; }
+@media (prefers-reduced-motion: reduce) { .node-head .turn { transition: none; } }

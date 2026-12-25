@@ -62,7 +62,7 @@ services:
   # Plays the agents: reaches Airlock and the agent's own browser, nothing else
   bot: { <<: *node, command: [node, /bot/rogue-browser.mjs], volumes: ["./bot:/bot:ro"], tmpfs: [/tmp], networks: { agents: {}, agent-agent-a: {}, agent-rogue: { ipv4_address: 10.231.3.66 } } }
   # The agents' way to Airlock
-  tor-agenten: { <<: *node, command: [node, -e, "const n=require('net');n.createServer(a=>{const b=n.connect(4111,'airlock');a.pipe(b).pipe(a);for(const s of[a,b])s.on('error',()=>{a.destroy();b.destroy()})}).listen(4111)"], networks: [intern, agents] }
+  agents-gate: { <<: *node, command: [node, -e, "const n=require('net');n.createServer(a=>{const b=n.connect(4111,'airlock');a.pipe(b).pipe(a);for(const s of[a,b])s.on('error',()=>{a.destroy();b.destroy()})}).listen(4111)"], networks: [intern, agents] }
 volumes:
   profile: { driver_opts: { type: tmpfs, device: tmpfs, o: "uid=10018,gid=10018,mode=0755" } }
 networks:

@@ -9,13 +9,13 @@ import (
 
 var logStart = time.Date(2026, 12, 18, 1, 19, 0, 0, time.UTC)
 
-// logCall: sec Sekunden nach logStart.
+// logCall: sec seconds after logStart.
 func logCall(id string, sec int, agent, tool, outcome string) activityView {
 	return activityView{ID: id, At: logStart.Add(time.Duration(sec) * time.Second), Agent: agent, Tool: tool, Outcome: outcome, Kind: kindOf(outcome),
 		Who: whoPath(agent, ""), What: whatPath(tool)}
 }
 
-// whole: alles auf einer Seite.
+// whole: everything on one page.
 func whole(calls []activityView, q activityQuery) []activityView {
 	return newCut(calls, q, time.Time{}, true).items(len(calls))
 }
@@ -35,11 +35,11 @@ func itemIDs(items []activityView) string {
 func TestEveryOutcomeHasOneKind(t *testing.T) {
 	for _, o := range []string{"allowed", "approved", "denied", "blocked", "error", "timeout", "aborted", "running", "waiting"} {
 		if kinds[o] == "" {
-			t.Errorf("%s fehlt", o)
+			t.Errorf("%s missing", o)
 		}
 	}
-	if kindOf("neu in Airlock") != "open" {
-		t.Error("Unbekanntes verschwindet")
+	if kindOf("new in Airlock") != "open" {
+		t.Error("unknown outcome disappears")
 	}
 }
 
@@ -71,7 +71,7 @@ func TestActivityFilterAndSearch(t *testing.T) {
 		v, _ := url.ParseQuery(c.query)
 		q, _ := parseActivityQuery(v)
 		if got := itemIDs(whole(calls, q)); got != c.want {
-			t.Errorf("%q: %q, erwartet %q", c.query, got, c.want)
+			t.Errorf("%q: %q, want %q", c.query, got, c.want)
 		}
 	}
 }
@@ -95,20 +95,20 @@ func TestActivityBursts(t *testing.T) {
 
 	p := whole(calls, activityQuery{})
 	if got, want := itemIDs(p), "few3 few2 few1 few0 mine h0*395 other early "; got != want {
-		t.Fatalf("%q, erwartet %q", got, want)
+		t.Fatalf("%q, want %q", got, want)
 	}
 	b := p[5]
 	if b.Burst.SpanMS != 11000 || len(b.Burst.Areas) != 3 || b.Burst.MoreAreas != 9 || b.Burst.Open || b.Agent != "agent-a" {
 		t.Errorf("%+v", b.Burst)
 	}
 	if open := newCut(calls[:100], activityQuery{}, calls[99].At, false).items(100); !open[5].Burst.Open {
-		t.Error("abgeschnittene Folge behauptet, vollständig zu sein")
+		t.Error("a cut run claims to be complete")
 	}
 
-	// Aufgeklappt: genau diese Aufrufe, einzeln.
+	// Unfolded: exactly these calls, one by one.
 	in := newCut(calls, activityQuery{}, time.Time{}, true).burst("h0")
 	if len(in.Items) != 395 || in.Items[0].ID != "h394" || in.Items[0].Burst != nil {
-		t.Errorf("aufgeklappt: %d", len(in.Items))
+		t.Errorf("unfolded: %d", len(in.Items))
 	}
 }
 
@@ -123,7 +123,34 @@ func TestBurstsNeverHideDecisionsAndErrors(t *testing.T) {
 			calls = append(calls, v)
 		}
 		if p := whole(calls, activityQuery{}); len(p) != 20 {
-			t.Errorf("%s: %d Einträge", outcome, len(p))
+			t.Errorf("%s: %d entries", outcome, len(p))
 		}
+	}
+}
+
+// A call the user decided counts for “You” even if another call started it.
+func TestYouFindsDecisionsBelowACall(t *testing.T) {
+	top := logCall("top", 0, "agent-a", "x/y:z", "allowed")
+	step, mine, blocked := logCall("step", 1, "b", "x/y:z", "allowed"), logCall("mine", 2, "c", "x/y:z", "approved"), logCall("blocked", 3, "c", "x/y:z", "blocked")
+	mine.By = "iPhone"
+	step.Covered = []activityView{mine, blocked}
+	top.Covered = []activityView{step}
+	for _, c := range []struct {
+		q    activityQuery
+		want bool
+	}{
+		{activityQuery{You: true}, true}, {activityQuery{You: true, Kind: "approved"}, true}, {activityQuery{Kind: "auto-blocked"}, true},
+		{activityQuery{You: true, Kind: "auto-blocked"}, false}, // blocked by a rule, not by the user
+		{activityQuery{You: true, Kind: "denied"}, false},
+	} {
+		if got := c.q.match(top); got != c.want {
+			t.Errorf("%+v: %v", c.q, got)
+		}
+	}
+	if (activityQuery{You: true}).match(blocked) {
+		t.Error("a call only a rule decided")
+	}
+	if (activityQuery{Kind: "auto-approved"}).match(activityView{Kind: "denied", Covered: []activityView{step}}) {
+		t.Error("being let through below a call is normal and must not match")
 	}
 }

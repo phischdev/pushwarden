@@ -1,11 +1,14 @@
-# Runs only for version tags. Builds the images and drafts a release; a person publishes it.
+# Runs only for version tags. Runs all tests, then builds the images and drafts a release; a person publishes it.
 name: Release
 on:
   push: { tags: ["v*.*.*"] }
 permissions: { contents: read }
 
 jobs:
+  tests:
+    uses: ./.github/workflows/ci.yml
   images:
+    needs: tests
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions: { contents: read, packages: write, id-token: write }

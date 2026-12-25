@@ -18,23 +18,24 @@ import (
 	"github.com/phischdev/pushwarden/internal/store"
 )
 
-// ErrSubscription: Die Anmeldung ist unbrauchbar oder zeigt auf einen fremden Host.
-var ErrSubscription = errors.New("push: ungültige Anmeldung")
+// ErrSubscription: the subscription is unusable or points to a foreign host.
+var ErrSubscription = errors.New("push: invalid subscription")
 
-// Warden ruft diese Adressen später selbst auf. Ohne feste Liste wäre das ein Weg ins interne Netz.
+// Warden calls these addresses itself later. Without a fixed list that would be a way into the internal
+// network.
 var hostRE = regexp.MustCompile(`^(?:(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+push\.apple\.com|fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com)$`)
 
 func checkEndpoint(s string) error {
 	if len(s) > 2048 {
-		return fmt.Errorf("%w: Adresse zu lang", ErrSubscription)
+		return fmt.Errorf("%w: address too long", ErrSubscription)
 	}
 	u, err := url.Parse(s)
-	// Den Grund nicht weitergeben: Er enthielte die Adresse, und die ist ein Geheimnis.
+	// Do not pass on the reason: it would contain the address, and that is a secret.
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" {
-		return fmt.Errorf("%w: Adresse", ErrSubscription)
+		return fmt.Errorf("%w: address", ErrSubscription)
 	}
 	if host := strings.TrimSuffix(u.Host, ":443"); !hostRE.MatchString(host) {
-		return fmt.Errorf("%w: Host", ErrSubscription)
+		return fmt.Errorf("%w: host", ErrSubscription)
 	}
 	return nil
 }
@@ -52,14 +53,14 @@ func checkSubscription(s webpush.Subscription) (store.PushSub, error) {
 	}
 	pub, auth := decode(s.Keys.P256dh), decode(s.Keys.Auth)
 	if _, err := ecdh.P256().NewPublicKey(pub); err != nil || len(auth) != 16 {
-		return store.PushSub{}, fmt.Errorf("%w: Schlüssel", ErrSubscription)
+		return store.PushSub{}, fmt.Errorf("%w: key", ErrSubscription)
 	}
 	b64 := base64.RawURLEncoding.EncodeToString
 	return store.PushSub{Endpoint: s.Endpoint, P256dh: b64(pub), Auth: b64(auth)}, nil
 }
 
-// Subject prüft die Kontaktangabe für den Push-Dienst (RFC 8292) und bringt sie in die Form,
-// die webpush-go erwartet: Die Bibliothek setzt "mailto:" selbst davor.
+// Subject checks the contact for the push service (RFC 8292) and returns it in the form webpush-go expects: the
+// library adds "mailto:" itself.
 func Subject(s string) (string, error) {
 	if addr, ok := strings.CutPrefix(s, "mailto:"); ok {
 		if a, err := mail.ParseAddress(addr); err == nil && a.Address == addr {
@@ -68,11 +69,11 @@ func Subject(s string) (string, error) {
 	} else if u, err := url.Parse(s); err == nil && u.Scheme == "https" && u.Host != "" {
 		return s, nil
 	}
-	return "", errors.New("push: Kontaktangabe muss mit mailto: oder https:// beginnen")
+	return "", errors.New("push: contact must start with mailto: or https://")
 }
 
-// NewHTTPClient folgt keinen Weiterleitungen und nutzt keinen Proxy aus der Umgebung, sonst ließe
-// sich die Host-Liste umgehen.
+// NewHTTPClient follows no redirects and uses no proxy from the environment, otherwise the host list could be
+// bypassed.
 func NewHTTPClient() *http.Client { return newHTTPClient(dialTimeout) }
 
 func newHTTPClient(dial time.Duration) *http.Client {
@@ -81,7 +82,8 @@ func newHTTPClient(dial time.Duration) *http.Client {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
 			Proxy: nil,
-			// Kürzer als sendTimeout, damit ein hängender Aufbau als solcher erkennbar ist und wiederholt wird.
+			// Shorter than sendTimeout, so a hanging connection attempt can be recognised as such and is
+			// repeated.
 			DialContext:         (&net.Dialer{Timeout: dial}).DialContext,
 			ForceAttemptHTTP2:   true,
 			TLSHandshakeTimeout: sendTimeout,

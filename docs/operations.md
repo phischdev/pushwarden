@@ -13,7 +13,7 @@ Commands are run in `compose/`. `./warden` is a short shell script around `docke
 
 ## Update
 
-Read the [changelog](../CHANGELOG.md) and make a backup first.
+Read the [changelog](../CHANGELOG.md) and make a backup first. After an update to 0.2, an older version cannot open the app's database any more; the backup is the only way back.
 
 ```bash
 git pull
@@ -22,7 +22,9 @@ git pull
 
 Rules, passkeys and the log stay. Calls that are waiting are cancelled.
 
-**New Airlock version (maintainers):** change the commit in `realm/airlock/Dockerfile`, rebase the patches, then run `nix flake check` and `compose/e2e/run.sh`.
+**New Airlock version (maintainers):** change the commit in `realm/airlock/Dockerfile`, rebase the patches (their list and order: `realm/airlock/series`), then run `nix flake check` and `compose/e2e/run.sh`.
+
+**Base images (maintainers):** all images are pinned by digest, so security updates of Caddy, Go, Node and Debian arrive only when a digest here changes. Look for new ones before each release.
 
 ## Backup
 
@@ -60,8 +62,9 @@ docker run --rm -i --user 0 -v warden_app-data:/v/app -v warden_gateway-data:/v/
 | No notifications on the iPhone | Open the app from the home screen, not in Safari, then turn them on under Settings. Needs iOS 16.4 or later. |
 | The push arrives but the page does not open | The phone cannot reach the server. With Tailscale: is it connected? |
 | The agent gets 401 | Wrong token, or `./warden apply` was not run after `./warden token`. The client name is part of the address. |
-| The agent does not see a tool | It is not listed under `servers`, or not covered by the client's `allow`, `ask` or `default`. |
+| The agent does not see a tool | Its service is not listed under the agent's `services` in `airlock.yaml`, or `match` does not cover it. A tool in no level is listed as unsorted and refused: sort it into a level. |
 | `Tool not available` | The same, or the agent uses the server's original name. |
 | The request disappears before you answer | The client gave up. Raise its timeout: [clients.md](clients.md). |
 | `container … is unhealthy` | `./warden logs gateway`. Often an MCP server address or a value missing in `secrets.env`. |
+| Lost a device | **Emergency stop**, then sign in with your other passkey and remove the lost one under Settings. That works while the stop is on. |
 | Lost every passkey | `./warden passkey` on the server, then remove the lost ones under Settings. |

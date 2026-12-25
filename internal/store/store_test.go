@@ -36,7 +36,7 @@ func cer(session string, k Kind, id string) Ceremony {
 }
 
 func TestFileModeWALAndVersion(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "mit leer?zeichen#.db")
+	p := filepath.Join(t.TempDir(), "with spa?ce #.db")
 	if err := os.WriteFile(p, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestNewerSchemaIsRejected(t *testing.T) {
 	}
 	s.Close()
 	if _, err := Open(p); err == nil {
-		t.Fatal("neueres Schema muss abgelehnt werden")
+		t.Fatal("a newer schema must be rejected")
 	}
 }
 
@@ -95,14 +95,14 @@ func TestPasskeysRoundtrip(t *testing.T) {
 		}
 	}
 	if err := s.AddPasskey(ctx, "x", a, t0); err == nil {
-		t.Error("derselbe Passkey zweimal")
+		t.Error("same passkey twice")
 	}
 	a.Authenticator.SignCount = 7
 	if err := s.UpdatePasskey(ctx, a, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.UpdatePasskey(ctx, webauthn.Credential{ID: []byte("fremd")}, t0); err == nil {
-		t.Error("unbekannter Passkey darf nicht still durchgehen")
+	if err := s.UpdatePasskey(ctx, webauthn.Credential{ID: []byte("foreign")}, t0); err == nil {
+		t.Error("an unknown passkey must not pass silently")
 	}
 	u, err := s.User(ctx)
 	if err != nil || len(u.Passkeys) != 2 {
@@ -139,7 +139,7 @@ func TestCeremonyOnceAndBound(t *testing.T) {
 	}
 	wg.Wait()
 	if got.Load() != 1 {
-		t.Errorf("%d mal verbraucht", got.Load())
+		t.Errorf("used up %d times", got.Load())
 	}
 }
 
@@ -147,7 +147,7 @@ func TestHaltDropsCeremoniesAndBlocksNew(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "w.db")
 	s := open(t, p)
 	if err := s.PutCeremony(ctx, cer("s1", KindResume, ""), t0); !errors.Is(err, ErrHaltState) {
-		t.Error("Aufheben ohne Notfall-Aus:", err)
+		t.Error("resume without an emergency stop:", err)
 	}
 	s.PutCeremony(ctx, cer("s1", KindApprove, "r1"), t0)
 	if err := s.SetHalted(ctx, true); err != nil {
@@ -168,41 +168,41 @@ func TestHaltDropsCeremoniesAndBlocksNew(t *testing.T) {
 	}
 	s.SetHalted(ctx, false)
 	if h, _ := s.Halted(ctx); h {
-		t.Error("nicht aufgehoben")
+		t.Error("not lifted")
 	}
 }
 
 func TestClaim(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "w.db"))
-	e := LogEntry{At: t0, RequestID: "r1", Agent: "a", Tool: "t", Level: "once", SessionID: "s", Result: "läuft"}
+	e := LogEntry{At: t0, RequestID: "r1", Agent: "a", Tool: "t", Level: "once", SessionID: "s", Result: "running"}
 	if ok, err := s.Claim(ctx, "r1", e); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 	if ok, err := s.Claim(ctx, "r1", e); ok || err != nil {
-		t.Error("doppelt vergeben", err)
+		t.Error("given out twice", err)
 	}
 	if st, _ := s.ClaimState(ctx, "r1"); st != ClaimSent {
 		t.Error(st)
 	}
 	if l, _ := s.Log(ctx, 10); len(l) != 1 || l[0] != e {
-		t.Errorf("genau ein Eintrag erwartet: %+v", l)
+		t.Errorf("want exactly one entry: %+v", l)
 	}
 	also := e
-	also.RequestID, also.Result = "r2", "mit"
-	if err := s.FinishClaim(ctx, "r1", ClaimDone, "fertig", also); err != nil {
+	also.RequestID, also.Result = "r2", "along"
+	if err := s.FinishClaim(ctx, "r1", ClaimDone, "finished", also); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := s.RecoverClaims(ctx, "unterbrochen"); n != 0 || err != nil {
+	if n, err := s.RecoverClaims(ctx, "interrupted"); n != 0 || err != nil {
 		t.Error(n, err)
 	}
-	e.Result = "fertig"
+	e.Result = "finished"
 	if l, _ := s.Log(ctx, 10); len(l) != 2 || l[0] != also || l[1] != e {
 		t.Errorf("%+v", l)
 	}
 	if st, _ := s.ClaimState(ctx, "r1"); st != ClaimDone {
 		t.Error(st)
 	}
-	if err := s.FinishClaim(ctx, "r1", ClaimNone, "frei"); err != nil {
+	if err := s.FinishClaim(ctx, "r1", ClaimNone, "free"); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := s.ClaimState(ctx, "r1"); st != ClaimNone {
@@ -212,20 +212,20 @@ func TestClaim(t *testing.T) {
 
 func TestPruneWithoutNewEntries(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "w.db"))
-	s.Claim(ctx, "alt", LogEntry{At: t0, Result: "alt"})
-	s.Claim(ctx, "jung", LogEntry{At: t0.Add(time.Hour), Result: "jung"})
+	s.Claim(ctx, "old", LogEntry{At: t0, Result: "old"})
+	s.Claim(ctx, "young", LogEntry{At: t0.Add(time.Hour), Result: "young"})
 	if err := s.Prune(ctx, t0.Add(retention+time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	l, _ := s.Log(ctx, 10)
-	a, _ := s.ClaimState(ctx, "alt")
-	j, _ := s.ClaimState(ctx, "jung")
-	if len(l) != 1 || l[0].Result != "jung" || a != ClaimNone || j != ClaimSent {
+	a, _ := s.ClaimState(ctx, "old")
+	j, _ := s.ClaimState(ctx, "young")
+	if len(l) != 1 || l[0].Result != "young" || a != ClaimNone || j != ClaimSent {
 		t.Errorf("%+v %q %q", l, a, j)
 	}
 }
 
-// Ansprüche aus dem ersten Schema tragen keinen Status und dürfen nicht erledigt aussehen.
+// Claims from the first schema have no status and must not look done.
 func TestMigrationFromVersion1(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "w.db")
 	db, err := sql.Open("sqlite", p)
@@ -244,19 +244,19 @@ func TestMigrationFromVersion1(t *testing.T) {
 
 func TestLogKeeps90Days(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "w.db"))
-	s.AppendLog(ctx, LogEntry{At: t0.Add(-91 * 24 * time.Hour), Result: "alt"})
-	s.AppendLog(ctx, LogEntry{At: t0.Add(-89 * 24 * time.Hour), Result: "jung"})
+	s.AppendLog(ctx, LogEntry{At: t0.Add(-91 * 24 * time.Hour), Result: "old"})
+	s.AppendLog(ctx, LogEntry{At: t0.Add(-89 * 24 * time.Hour), Result: "young"})
 	e := LogEntry{At: t0, RequestID: "r", Agent: "a", Tool: "t", Level: "once", SessionID: "s", Result: "ok"}
 	if err := s.AppendLog(ctx, e, e); err != nil {
 		t.Fatal(err)
 	}
 	l, err := s.Log(ctx, 10)
-	if err != nil || len(l) != 3 || l[0] != e || l[2].Result != "jung" {
+	if err != nil || len(l) != 3 || l[0] != e || l[2].Result != "young" {
 		t.Errorf("%v %+v", err, l)
 	}
 }
 
-// Ein zweiter Prozess (warden code) darf gleichzeitig starten und schreiben.
+// A second process (warden code) may start and write at the same time.
 func TestTwoProcessesOpenAtOnce(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "w.db")
 	var wg sync.WaitGroup
@@ -279,7 +279,7 @@ func TestTwoProcessesOpenAtOnce(t *testing.T) {
 	wg.Wait()
 	for _, id := range ids {
 		if !bytes.Equal(id, ids[0]) {
-			t.Error("verschiedene Benutzer-IDs")
+			t.Error("different user IDs")
 		}
 	}
 }

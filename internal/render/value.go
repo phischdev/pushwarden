@@ -1,13 +1,7 @@
 package render
 
-import (
-	"encoding/json"
-	"fmt"
-	"io"
-)
-
-// value: ein Knoten der Eingabe, mit Schlüsseln in der Reihenfolge der Datei. So nennt eine Fehlermeldung immer
-// dieselbe Stelle, und unbekannte Schlüssel lassen sich finden.
+// value is one node of the input. It keeps the keys in file order, so an error always names the same place, and unknown
+// keys can be found.
 type value struct {
 	kind  kind
 	keys  []string
@@ -31,7 +25,7 @@ const (
 
 func (v *value) isMap() bool { return v != nil && v.kind == mapping }
 
-// get: nil, wenn der Schlüssel fehlt. Ein Schlüssel mit leerem Wert (null) ist dagegen da.
+// get returns nil if the key is missing. A key with an empty value (null) is not missing.
 func (v *value) get(key string) *value {
 	if !v.isMap() {
 		return nil
@@ -44,66 +38,4 @@ func (v *value) str() (string, bool) {
 		return "", false
 	}
 	return v.text, true
-}
-
-// readJSON liest JSON, das zugleich YAML ist. Doppelte Schlüssel sind ein Fehler.
-func readJSON(r io.Reader) (*value, error) {
-	d := json.NewDecoder(r)
-	d.UseNumber()
-	v, err := next(d)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return nil, fmt.Errorf("more than one document")
-	}
-	return v, nil
-}
-
-func next(d *json.Decoder) (*value, error) {
-	t, err := d.Token()
-	if err != nil {
-		return nil, err
-	}
-	switch t := t.(type) {
-	case json.Delim:
-		if t == '[' {
-			v := &value{kind: sequence, list: []*value{}}
-			for d.More() {
-				item, err := next(d)
-				if err != nil {
-					return nil, err
-				}
-				v.list = append(v.list, item)
-			}
-			_, err := d.Token()
-			return v, err
-		}
-		v := &value{kind: mapping, items: map[string]*value{}}
-		for d.More() {
-			k, err := d.Token()
-			if err != nil {
-				return nil, err
-			}
-			key := k.(string)
-			if _, dup := v.items[key]; dup {
-				return nil, fmt.Errorf("key %q appears twice", key)
-			}
-			item, err := next(d)
-			if err != nil {
-				return nil, err
-			}
-			v.keys, v.items[key] = append(v.keys, key), item
-		}
-		_, err := d.Token()
-		return v, err
-	case string:
-		return &value{kind: text, text: t}, nil
-	case json.Number:
-		f, err := t.Float64()
-		return &value{kind: number, num: f}, err
-	case bool:
-		return &value{kind: boolean, yes: t}, nil
-	}
-	return &value{kind: null}, nil
 }

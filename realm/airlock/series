@@ -1,0 +1,64 @@
+# Our patches to Airlock, one per feature, applied from top to bottom. This is the only list: the Dockerfile next to it
+# and nix/airlock.nix read it. One file name per line; empty lines and lines starting with # do not count.
+
+# the session the agent claims is part of the request (shown only)
+session-in-request.patch
+
+# grants for exactly this call: same tool, same arguments
+grant-this-call.patch
+
+# grants that deny, for a time or for good
+deny-grants.patch
+
+# GET /admin/policy: the loaded rules per agent and tool, read-only
+policy-view.patch
+
+# GET /audit in pages (before) and by call (request_id)
+audit-pages.patch
+
+# POST /hitl/rules: one rule over several agents, groups and namespaces, replaced in one step; a block always wins;
+# the audit log names the request or rule
+list-rules.patch
+
+# when the agent cancels, the MCP server behind Airlock is told
+forward-cancel.patch
+
+# server.session_id_key: session ids are derived from it, so rules per session survive a restart
+stable-session.patch
+
+# a provider with approval_receipt gets a one-time receipt with every approved call; its follow-up call tells the next
+# provider what was approved, and the audit log links both; only a rule for exactly this call allows such a tool,
+# blocks hold in every width
+approval-receipt.patch
+
+# tool_groups (services, levels, includes) and agents.services, checked at start
+tool-groups-config.patch
+
+# each tool of a service sits in one level, or is unsorted; levels of services without own ones come from the server
+# hints
+tool-groups-resolve.patch
+
+# agents with services are decided by nodes: a block wins, only allow follows includes, unsorted tools are refused
+tool-groups-decide.patch
+
+# such agents see service_level_tool and call only by it; inside, the provider name counts
+tool-groups-names.patch
+
+# rules over nodes (service, service:level); GET /admin/policy shows the tree
+tool-groups-grants.patch
+
+# every call to a provider carries a W3C traceparent; a call back with it is linked to its cause in the audit log
+# (caused_by, trace_id), checked, granting nothing
+call-chain.patch
+
+# only an explicit approval lets a call run, never a cancelled or unknown result
+gate-unknown-result.patch
+
+# forward_meta: false keeps _meta of the agent from the provider; what Airlock sets still goes out
+forward-meta.patch
+
+# inherit_env: false keeps the gateway's secrets from CLI tools
+cli-env.patch
+
+# notifications/cancelled of MCP 2025-11-25 clients withdraws the waiting call it names, if exactly one fits
+legacy-cancel.patch

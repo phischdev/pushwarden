@@ -13,7 +13,7 @@ body:
     validations: { required: true }
   - type: textarea
     id: steps
-    attributes: { label: What did you do, what happened, what did you expect? }
+    attributes: { label: "What did you do, what happened, what did you expect?" }
     validations: { required: true }
   - type: textarea
     id: logs

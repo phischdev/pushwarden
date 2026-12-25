@@ -1,21 +1,21 @@
-// Reiter „Rules“: alles, was gilt. Einzige Quelle ist Airlock (rules.go, config_rules.go), hier wird nur gezeichnet.
+// The “Rules” tab: everything that applies. The only source is Airlock (rules.go, config_rules.go), this only draws.
+import { latest } from './logic.js';
 
-// Reihenfolge der Abschnitte: erst was abläuft, dann was an einer Sitzung hängt, dann Dauerhaftes.
+// Order of the sections: first what expires, then what depends on a session, then what lasts.
 export const SECTIONS = [['time', 'Time-limited'], ['session', 'This session only'], ['always', 'Always']];
 
-// Was die Konfiguration fest erlaubt oder verbietet, steht bei den dauerhaften Regeln, nach den eigenen.
+// What the config allows or blocks is listed with the lasting rules, after the user's own.
 export const sections = (rules, config = []) => SECTIONS.map(([key, title]) => ({ title,
   rules: [...rules.filter((r) => r.group === key), ...(key === 'always' ? config.map((r) => ({ ...r, fixed: true })) : [])] })).filter((s) => s.rules.length);
 
-// logQuery: Suche im Log nach dem, was die Regel betrifft. „everything“ ist kein Teil des Pfads, die Sitzung steht
-// nicht bei jedem Aufruf im Log.
+// logQuery: a search in the log for what the rule is about. “everything” is not part of the path, and not every call in
+// the log has a session.
 export const logQuery = (r) => [r.who[0], ...r.what].map((c) => c.label).filter((l) => l !== 'everything' && l !== 'everyone').join(' ');
 
 export const origin = (r, when) => [r.by ? `Set on ${r.by}` : r.created ? 'Set' : '', r.created ? when(r.created) : ''].filter(Boolean).join(', ');
 
-// createRules baut den Reiter. left(expires) -> Restzeit als Text, 'expired' am Ende.
-export function createRules({ root, el, button, api, ask, once, getPasskey, say, left, line, now, isOpen, isBusy, onWorked, onError, openLog, catalogIn, clientsIn }) {
-  // Umschalter Active | Clients | Catalog: was gilt, für wen, worauf.
+// left(expires) -> the time left as text, 'expired' at the end. onError is for loading, onFail for actions.
+export function createRules({ root, el, button, api, ask, once, withPasskey, say, left, line, now, isOpen, isBusy, onWorked, onError, onFail, openLog, catalogIn, clientsIn }) {
   const active = el('div', {}), shelf = el('div', { hidden: '' }), people = el('div', { class: 'clients', hidden: '' });
   let tab = 'active';
   const catalog = catalogIn(shelf, { isOpen: () => isOpen() && tab === 'catalog' });
@@ -28,12 +28,10 @@ export function createRules({ root, el, button, api, ask, once, getPasskey, say,
     people.hidden = tab !== 'clients';
   };
   root.replaceChildren(el('div', { class: 'seg', role: 'group', 'aria-label': 'Rules view' }, ...tabs.map(([, b]) => b)), active, people, shelf);
-  let rules = null, config = null, key = '', loading = false, clocks = [];
+  let rules = null, config = null, key = '', clocks = [];
   const when = (s) => new Date(s).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-  async function refresh() {
-    if (loading) return;
-    loading = true;
+  const refresh = latest(async () => {
     try {
       rules = await api('GET', '/api/rules');
       onWorked();
@@ -41,27 +39,25 @@ export function createRules({ root, el, button, api, ask, once, getPasskey, say,
     } catch (err) {
       onError(err, Boolean(rules));
       if (!rules && err.code !== 'auth') active.replaceChildren(el('div', { class: 'notice warn' }, el('p', {}, err.message)));
-    } finally { loading = false; }
-  }
+    }
+  });
 
-  // Die Konfiguration ändert sich nur mit einem Neustart und kostet Airlock spürbar Rechenzeit: nur beim Öffnen und
-  // Herunterziehen. Fehlt sie (null), bleibt der Rest brauchbar, aber die Seite behauptet nicht, das sei alles.
+  // The config changes only with a restart and costs Airlock noticeable computing time: load it only on opening and
+  // pulling. Without it (false) the rest stays usable, but the page does not claim that this is everything.
   async function refreshConfig() {
     try { config = await api('GET', '/api/rules/config'); draw(); } catch (err) { if (err.code === 'auth') onError(err, false); else { config ??= false; draw(); } }
   }
 
   async function revoke(r) {
     if (!await ask('Revoke this approval?', `${r.text}. After that, matching calls ask you again.`, 'Revoke')) return;
-    try { say((await api('DELETE', `/api/rules/${encodeURIComponent(r.id)}`)).message); } catch (err) { onError(err, true); }
+    try { say((await api('DELETE', `/api/rules/${encodeURIComponent(r.id)}`)).message); } catch (err) { onFail(err); }
     refresh();
   }
 
-  // Eine Sperre aufheben lockert den Schutz: nur mit Passkey, der Server verlangt ihn.
+  // Lifting a block weakens the protection: only with a passkey, the server demands it.
   async function unblock(r) {
-    const path = `/api/rules/${encodeURIComponent(r.id)}/unblock`;
     await once(null, { title: r.title || 'You lift a block', facts: [['Rule', r.text], ['Effect', 'Other rules apply again. Without one, matching calls ask you.']] }, async (signal) => {
-      const options = await api('POST', `${path}/begin`);
-      say((await api('POST', `${path}/finish`, await getPasskey(options, signal))).message);
+      say((await withPasskey(`/api/rules/${encodeURIComponent(r.id)}/unblock`, signal)).message);
     });
     refresh();
   }
@@ -80,7 +76,7 @@ export function createRules({ root, el, button, api, ask, once, getPasskey, say,
       el('span', { class: ['chip', o.on ? 'on' : '', o.claimed ? 'claimed' : ''].filter(Boolean).join(' ') }, o.label)]),
     note ? el('small', {}, note) : null));
 
-  // Der Hinweis an einer Freigabe führt zur Sperre, die dahintersteckt.
+  // The note on an approval leads to the block behind it.
   function clash(c) {
     if (!c) return null;
     const to = c.rule && (() => {
@@ -100,7 +96,7 @@ export function createRules({ root, el, button, api, ask, once, getPasskey, say,
         axis('Who', r.who), axis('What', r.what), clash(r.clash), el('div', { class: 'rule-foot fixed' }, lock(), el('small', {}, 'Set in config')));
     }
     const time = r.expires ? el('time', { datetime: r.expires }, left(r.expires)) : null;
-    // Die Linie nur bei befristeten Regeln: „always“ läuft zwar auch ab, aber erst in Jahren.
+    // The line is for time-limited rules only: “always” expires as well, but only in years.
     const bar = time && r.created && r.group === 'time' ? line(r.created, r.expires) : null;
     bar?.update(now());
     if (time) clocks.push([time, r.expires, bar]);
@@ -137,8 +133,8 @@ export function createRules({ root, el, button, api, ask, once, getPasskey, say,
   return {
     open: () => current().open(),
     refresh: () => current().refresh(),
-    tick() { if (!isBusy() && tab === 'active') refresh(); },
-    // Jede Sekunde: Restzeiten. Läuft eine ab, verschwindet sie mit dem nächsten Stand aus Airlock.
+    tick() { if (!isBusy() && tab === 'active') refresh.unlessRunning(); },
+    // Every second: the time left. An expired rule disappears with the next state from Airlock.
     clock() {
       let over = false;
       for (const [node, expires, bar] of clocks) {

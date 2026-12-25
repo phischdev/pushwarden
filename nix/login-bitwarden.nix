@@ -1,13 +1,13 @@
-# Bitwarden des Betreibers als Quelle für secret-store, über die offizielle CLI (realm/login-store-bitwarden.yaml).
+# The operator's Bitwarden as the source for secret-store, through the official CLI (realm/login-store-bitwarden.yaml).
 #
-# Einrichtung einmal im Terminal: sudo warden-bitwarden-setup. Dabei entsteht der Session-Schlüssel der CLI. Er öffnet den
-# Vault, der daneben verschlüsselt liegt, gilt ohne Ablauf und wird so aufbewahrt:
-#   Platte:  ${cred}, verschlüsselt mit dem Schlüssel dieses Servers (systemd-creds, /var/lib/systemd/credential.secret)
-#   Betrieb: ${sessionDir}, nur im Arbeitsspeicher, beim Start ausgepackt
-# Grenze: root auf diesem Server kann den ganzen Vault lesen. Bewusst so in Kauf genommen.
+# Set up once in a terminal: sudo warden-bitwarden-setup. That creates the CLI's session key. It opens the vault that lies
+# next to it encrypted, never expires and is kept like this:
+#   on disk:     ${cred}, encrypted with this server's key (systemd-creds, /var/lib/systemd/credential.secret)
+#   in use:      ${sessionDir}, in memory only, unpacked at start
+# Limit: root on this server can read the whole vault. Accepted on purpose.
 #
-# NICHT ins Backup: ${storeDir} (darin der API-Key im Klartext), ${cred} und credential.secret.
-# Nach neuem Master-Passwort meldet Bitwarden die CLI ab; dann antwortet secret-store store_needs_setup: neu einrichten.
+# NOT into the backup: ${storeDir} (holds the API key in plain text), ${cred} and credential.secret.
+# After a new master password, Bitwarden signs the CLI out; secret-store then answers store_needs_setup: set it up again.
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.warden.login;
@@ -16,7 +16,7 @@ let
   cred = "/var/lib/realms/warden/bitwarden-session.cred";
   sessionDir = "/run/warden-login/session";
   image = import ./login-image.nix { inherit pkgs; bitwarden = true; };
-  # Mit "config server" spricht die CLI nur diesen einen Namen an (/api, /identity, /events)
+  # With "config server" the CLI talks to this one name only (/api, /identity, /events)
   host = lib.removePrefix "https://" cfg.bitwarden.server;
 
   composeFile = pkgs.writeText "warden-login-bitwarden.yaml" (builtins.replaceStrings
@@ -35,20 +35,20 @@ let
     name = "warden-bitwarden-disconnect";
     runtimeInputs = [ pkgs.docker pkgs.coreutils ];
     text = ''
-      [ "$(id -u)" = 0 ] || { echo "Bitte mit sudo starten."; exit 1; }
+      [ "$(id -u)" = 0 ] || { echo "Please run this with sudo."; exit 1; }
       docker stop warden-secret-store-1 >/dev/null
       rm -f ${dataDir}/data.json* ${cred}* ${sessionDir}/key
       docker start warden-secret-store-1 >/dev/null
-      echo "Getrennt. Jetzt noch im Web-Tresor den API-Key erneuern, dann ist auch der alte wertlos."
+      echo "Disconnected. Now renew the API key in the web vault, then the old one is worthless too."
     '';
   };
 in
 {
   options.services.warden.login.bitwarden = {
-    enable = lib.mkEnableOption "Bitwarden als Quelle der Einträge";
+    enable = lib.mkEnableOption "Bitwarden as the source of the entries";
     server = lib.mkOption {
       type = lib.types.enum [ "https://vault.bitwarden.com" "https://vault.bitwarden.eu" ];
-      description = "Region des Kontos.";
+      description = "Region of the account.";
     };
   };
 
@@ -61,13 +61,13 @@ in
       "d /run/warden-login 0711 root root -"
       "d ${sessionDir} 0700 10016 10016 -"
     ];
-    # Vor den Containern; ohne Einrichtung bleibt der Ordner leer und secret-store meldet store_needs_setup
+    # Before the containers; without a setup the folder stays empty and secret-store answers store_needs_setup
     systemd.services.realm-warden.preStart = ''
       if [ -e ${cred} ]; then
         set -o pipefail
         ${config.systemd.package}/bin/systemd-creds decrypt --name=bitwarden-session ${cred} - \
           | install -m 0400 -o 10016 -g 10016 /dev/stdin ${sessionDir}/key \
-          || echo "Bitwarden-Schlüssel nicht lesbar, bitte warden-bitwarden-setup neu ausführen"
+          || echo "Cannot read the Bitwarden key, please run warden-bitwarden-setup again"
       fi
     '';
   };

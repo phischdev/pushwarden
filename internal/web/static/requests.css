@@ -1,0 +1,98 @@
+/* The start page: request cards, the panel of a request, notices that float. */
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 12px 16px 16px; margin: 0 0 16px; overflow: hidden; scroll-margin-top: calc(var(--head) + 8px); }
+.card h2, dd, .scope, .name { overflow-wrap: anywhere; }
+article h2 { font: 650 1.1rem/1.35 ui-monospace, Menlo, monospace; margin: 0 0 6px; }
+.top { display: flex; justify-content: space-between; gap: 12px; color: var(--soft); font-size: .88rem; }
+.top time { font-variant-numeric: tabular-nums; }
+.group { margin: 0 0 6px; }
+.group.verified, .group.verified dl > div { display: flex; gap: 8px; align-items: baseline; }
+.group.verified h3 { order: 1; margin: 0; }
+.group h3, .args h3, .wide h3 { font-size: .8rem; font-weight: 600; color: var(--soft); margin: 0 0 4px; }
+dl { margin: 0; }
+dt { color: var(--soft); font-size: .85rem; }
+.group dl > div { display: flex; gap: 10px; align-items: baseline; }
+.group.claimed dt { min-width: 3.4rem; }
+dd { margin: 0; white-space: pre-wrap; min-width: 0; }
+.group.claimed dd { color: var(--soft); }
+.args { margin: 0 0 8px; }
+article h2.login-title { font: 650 1.15rem/1.35 inherit; font-family: inherit; margin: 2px 0 8px; }
+.login-site { margin: 0 0 12px; }
+.login-site p { margin: 0 0 2px; font: .95rem/1.4 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+.login-site small { color: var(--soft); }
+.args .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.args .head p { margin: 0; font-size: .85rem; font-weight: 600; }
+.args .head button { flex: none; padding: 4px 12px; }
+.args .head.cut { min-height: 48px; }
+/* A fixed maximum height, so that the buttons to deny and approve are visible without scrolling the page. */
+.box { position: relative; }
+.scroll { overflow: auto; max-height: calc(var(--usable) * .4); border-radius: 10px; }
+.claimed .scroll { max-height: calc(var(--usable) * .18); }
+.fade {
+  position: absolute; inset: auto 0 0; pointer-events: none; border-radius: 0 0 10px 10px; padding: 26px 12px 4px; text-align: center;
+  font-size: .85rem; font-weight: 650; color: var(--accent); background: linear-gradient(transparent, var(--card) 60%);
+}
+.args dl > div { background: var(--code); border-radius: 10px; padding: 8px 12px; margin-bottom: 6px; }
+.args dt { display: flex; justify-content: space-between; gap: 10px; }
+.args dt span:first-child { overflow-wrap: anywhere; min-width: 0; font-weight: 600; }
+.args dd { font: .9rem/1.5 ui-monospace, Menlo, monospace; }
+.none { color: var(--soft); font-style: italic; }
+.card .notice { border: 0; }
+.card .row { margin-top: 12px; }
+.card .row button { min-height: 52px; }
+.card .row .primary { flex: 1.6; }
+.deny { border-color: var(--danger); color: var(--danger); }
+.wide { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 12px; }
+.wide button { display: block; width: 100%; text-align: left; padding: 10px 12px; margin-top: 8px; background: none; font-size: .95rem; }
+.wide small { display: block; color: var(--soft); font-size: .83rem; }
+.wide .covers { color: var(--text); font-weight: 600; }
+@media (prefers-reduced-motion: no-preference) {
+  .card.new { animation: appear .18s ease-out; }
+  @keyframes appear { from { opacity: 0; } }
+}
+
+/* The panel with three axes (Who, What, Time). Label level with the first line of its row, and clearly more space
+   between the rows than within one. */
+.rules { margin-top: 10px; }
+.rules .axis { display: grid; grid-template-columns: 2.9rem 1fr; align-items: start; gap: 8px; margin: 0; transition: opacity .15s; }
+.rules .axis > span { padding-top: 7px; font-size: .85rem; font-weight: 600; color: var(--soft); }
+.rules .axis.off { opacity: .45; }
+.rules > .axis { margin: 14px 0 0; }
+.rules.head { display: flex; flex-direction: column; gap: 14px; margin: 6px 0 12px; }
+.rules.head .axis { margin: 4px 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px 6px; }
+.chip { min-height: 32px; padding: 4px 11px; border-radius: 16px; font-size: .9rem; white-space: nowrap; }
+.chip.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 650; }
+/* Slim pills, but a full-size target for the thumb. */
+@media (pointer: coarse) { .chip { position: relative; } .chip::after { content: ""; position: absolute; inset: -4px -2px; } }
+.rule-buttons { margin-top: 12px; }
+.rule-buttons button { min-height: 56px; white-space: normal; line-height: 1.25; font-size: .95rem; }
+.rule-buttons .primary { flex: 1.6; }
+.rule-summary { margin: 10px 0 0; font-size: .92rem; font-weight: 600; min-height: 2.6em; }
+/* Breadcrumbs: pills with a separator. A dashed session is only claimed by the agent. */
+.crumbs { gap: 8px 2px; align-items: center; }
+.crumbs .sep { color: var(--soft); padding: 0 2px; font-weight: 600; }
+.chip.claimed { border-style: dashed; }
+.chip.claimed.on { border-color: var(--on-accent); }
+/* “Nothing open” is in the middle of the free area between header and tab bar (64px high, 12px away, see .tabs), no
+   matter what floats above. */
+#empty { position: fixed; inset: var(--head) 0 calc(76px + env(safe-area-inset-bottom)); z-index: 0; padding: 0 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
+#empty svg { width: 76px; height: 76px; margin-bottom: 16px; fill: none; stroke: var(--ok); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+#empty svg path:first-child { fill: color-mix(in srgb, var(--ok) 12%, transparent); }
+#empty .empty-title { font-size: 1.45rem; font-weight: 650; }
+#empty p { margin-bottom: 0; }
+.float {
+  position: relative; z-index: 1; margin: 4px 0 16px; padding: 12px 10px 10px 16px; border-radius: 22px; border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  background: color-mix(in srgb, var(--card) 82%, transparent); -webkit-backdrop-filter: saturate(1.8) blur(20px); backdrop-filter: saturate(1.8) blur(20px); box-shadow: 0 8px 30px #0000002e;
+}
+.float p { margin: 0 6px 8px 0; font-size: .92rem; color: var(--soft); }
+.float b { display: block; color: var(--text); font-size: 1rem; }
+.float-buttons { display: flex; justify-content: flex-end; gap: 4px; }
+.float-buttons button { min-height: 40px; padding: 6px 16px; border-radius: 20px; font-size: .95rem; }
+#push { position: relative; z-index: 1; }
+
+/* The line on the upper edge of everything that expires (timeline in logic.js). */
+.card, .call.rule { position: relative; }
+.timeline { position: absolute; top: 0; left: 0; right: 0; height: 3px; background: var(--line); pointer-events: none; }
+.timeline span { display: block; height: 100%; background: var(--accent); transform-origin: left center; transform: scaleX(1); }
+.timeline.low span { background: var(--danger); }
+@media (prefers-reduced-motion: no-preference) { .timeline span { transition: transform 1s linear, background-color .3s; } }

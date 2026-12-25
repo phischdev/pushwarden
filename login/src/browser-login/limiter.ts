@@ -1,23 +1,29 @@
+import type { Status } from './status.ts';
+
 const WINDOW_MS = 15 * 60_000;
-const MAX_UNVERIFIED = 3;
+const MAX_REJECTED = 3;
 
 /**
- * Stops after a few logins that sent credentials but did not end in a confirmed session. Counting everything
- * unconfirmed, not only clear rejections, keeps a looping agent from locking the account on sites we cannot read.
+ * What counts as a failed attempt: the site refused what we sent. A page without a login form or a timeout does not
+ * count, and neither does a login that went through but could not be confirmed.
  */
+const REJECTED: ReadonlySet<Status> = new Set<Status>(['wrong_credentials', 'otp_rejected', 'passkey_rejected']);
+export const rejected = (status: Status): boolean => REJECTED.has(status);
+
+/** Pauses an entry after a few rejections, so that a looping agent does not get the account locked. */
 export class Limiter {
   private readonly attempts = new Map<string, number[]>();
   private readonly queues = new Map<string, Promise<unknown>>();
 
   paused(entry: string, now = Date.now()): boolean {
-    return this.recent(entry, now).length >= MAX_UNVERIFIED;
+    return this.recent(entry, now).length >= MAX_REJECTED;
   }
 
-  unverified(entry: string, now = Date.now()): void {
+  failed(entry: string, now = Date.now()): void {
     this.attempts.set(entry, [...this.recent(entry, now), now]);
   }
 
-  verified(entry: string): void {
+  succeeded(entry: string): void {
     this.attempts.delete(entry);
   }
 
