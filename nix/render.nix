@@ -60,7 +60,7 @@ in
       };
       script = ''
         install -m 0444 ${wardenYaml} ${dir}/warden.yaml
-        ${lib.getExe warden} render -input ${dir}/warden.yaml -airlock ${providersYaml} -hashes ${r.files.hashes} -secret ${r.files.secret} -output ${dir}/airlock.yaml
+        ${lib.getExe warden} render -input ${dir}/warden.yaml -airlock ${providersYaml} -hashes ${r.files.hashes} -secret ${r.files.secret} -session-key ${dir}/session-id-key -output ${dir}/airlock.yaml
       '';
     };
     systemd.services.realm-warden = {

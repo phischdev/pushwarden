@@ -29,7 +29,7 @@ func TestYAMLGivesTheSameAsJSON(t *testing.T) {
 		if err := c.readAgents(user); err != nil {
 			t.Fatal(err)
 		}
-		cfg, _ := c.airlockConfig(user, map[string]string{"claude-code": "h"}, "s")
+		cfg, _ := c.airlockConfig(user, map[string]string{"claude-code": "h"}, secrets{"s", "k"})
 		raw, _ := json.Marshal(cfg)
 		return string(raw)
 	}

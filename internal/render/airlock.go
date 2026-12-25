@@ -104,11 +104,16 @@ const (
 	whyTimeout = "set approval_timeout in warden.yaml instead"
 )
 
-func (c *Config) fixedValues(secret string) []fixed {
+// secrets: was Warden selbst erzeugt und nur der Gateway kennt (management auch die App).
+type secrets struct{ management, sessionKey string }
+
+func (c *Config) fixedValues(secret secrets) []fixed {
 	return []fixed{
 		{"server.port", 4111, whyOwn}, {"server.host", "0.0.0.0", whyOwn},
 		{"server.auth_required", true, whySafe}, {"server.require_agent_tokens", true, whySafe}, {"server.expose_tools_api", "none", whySafe},
-		{"server.management_api.enabled", true, whyOwn}, {"server.management_api.api_secret", secret, whyOwn},
+		{"server.management_api.enabled", true, whyOwn}, {"server.management_api.api_secret", secret.management, whyOwn},
+		// Ohne den Schlüssel würfelte Airlock die Session-IDs, und Regeln für „diese Session“ überstünden keinen Neustart.
+		{"server.session_id_key", secret.sessionKey, whyOwn},
 		{"server.management_api.host", "127.0.0.1", whySafe}, {"server.management_api.port", 4113, whyOwn},
 		{"server.management_api.insecure_remote_bind", false, whySafe}, {"server.management_api.expose_hook_api", false, whySafe},
 		// Entscheidungen kommen nur aus der App, die die Management-API fragt. Darum kein eigener Freigabe-Kanal.
@@ -125,9 +130,8 @@ func (c *Config) fixedValues(secret string) []fixed {
 // oldSwitches: veraltete Schreibweisen von Airlock, die die festen Werte wieder umschalten würden.
 var oldSwitches = map[string]bool{"expose_management_api": true, "expose_hook_api": false}
 
-// airlockConfig: user ist die airlock.yaml des Nutzers, hashes je Client der SHA-256 seines Tokens, secret das
-// Management-Geheimnis von Airlock und App.
-func (c *Config) airlockConfig(user *value, hashes map[string]string, secret string) (map[string]any, error) {
+// airlockConfig: user ist die airlock.yaml des Nutzers, hashes je Client der SHA-256 seines Tokens.
+func (c *Config) airlockConfig(user *value, hashes map[string]string, secret secrets) (map[string]any, error) {
 	out, _ := user.plain().(map[string]any)
 	if out == nil {
 		out = map[string]any{}
@@ -158,7 +162,30 @@ func (c *Config) airlockConfig(user *value, hashes map[string]string, secret str
 	if _, ok := approvals.m["mode"]; !ok {
 		approvals.m["mode"] = "sync"
 	}
+	hideByDefault(out)
 	return out, c.addAgents(root, hashes)
+}
+
+// hideByDefault: Zwei Vorgaben von Airlock dreht Warden um, der Nutzer kann sie je Eintrag wieder einschalten.
+// forward_meta: Was ein Agent in _meta mitschickt, steht nicht in der Anfrage und nicht im Log. inherit_env: Ein
+// Kommandozeilen-Werkzeug bekäme sonst alle Geheimnisse des Gateways.
+func hideByDefault(out map[string]any) {
+	providers, _ := out["providers"].(map[string]any)
+	for _, p := range providers {
+		p, _ := p.(map[string]any)
+		switch p["type"] {
+		case "http", "sse", "stdio":
+			if _, ok := p["forward_meta"]; !ok {
+				p["forward_meta"] = false
+			}
+		}
+	}
+	clis, _ := out["clis"].(map[string]any)
+	for _, c := range clis {
+		if c, ok := c.(map[string]any); ok && c["inherit_env"] == nil {
+			c["inherit_env"] = false
+		}
+	}
 }
 
 // readAgents: Die Clients sind die Agenten aus airlock.yaml. Ihre Namen tauchen in Tokens und in der App auf.

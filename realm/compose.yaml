@@ -24,7 +24,7 @@ services:
     <<: *hart
     # beide mit build: sonst versucht Compose, das Image zu laden, bevor es gebaut ist
     build: { context: /etc/realms/warden/airlock }
-    image: warden-airlock:e2057ba-w12
+    image: warden-airlock:e2057ba-w13
     entrypoint: ["sleep", "infinity"]
     user: "10013:10013"
     mem_limit: 16m
@@ -36,7 +36,7 @@ services:
   airlock:
     <<: *hart
     build: { context: /etc/realms/warden/airlock }
-    image: warden-airlock:e2057ba-w12
+    image: warden-airlock:e2057ba-w13
     # 10001 ist schon signal-cli (realm-ai.nix)
     user: "10010:10010"
     network_mode: "service:netz"

@@ -21,7 +21,9 @@ type Options struct {
 	Airlock string
 	Hashes  string // clients.json: Client -> SHA-256 seines Tokens. Fehlt eine Datei, hat noch kein Client einen Token.
 	Secret  string // Management-Geheimnis; wird angelegt, wenn es fehlt
-	Output  string // die erzeugte Konfiguration für Airlock
+	// SessionKey: Schlüssel für Airlocks Session-IDs; wird angelegt, wenn er fehlt. Leer heißt: session-id-key neben Secret.
+	SessionKey string
+	Output     string // die erzeugte Konfiguration für Airlock
 	// Tools: Airlocks Antwort auf GET /admin/tools als Datei, nur für den Entwurf von „warden tools“.
 	Tools string
 	// OutputOwner: Besitzer von airlock.yaml (der Gateway). Gesetzt heißt: nur lesbar für ihn (0400).
@@ -68,11 +70,18 @@ func Run(o Options) (Result, error) {
 		return Result{}, err
 	}
 	// Erst prüfen, dann Dateien anlegen.
-	if _, err := c.airlockConfig(user, nil, ""); err != nil {
+	if _, err := c.airlockConfig(user, nil, secrets{}); err != nil {
 		return Result{}, err
 	}
 	c.Notes = append(c.Notes, c.airlockNotes(user)...)
 	secret, err := secretAt(o.Secret)
+	if err != nil {
+		return Result{}, err
+	}
+	if o.SessionKey == "" {
+		o.SessionKey = filepath.Join(filepath.Dir(o.Secret), "session-id-key")
+	}
+	sessionKey, err := secretAt(o.SessionKey)
 	if err != nil {
 		return Result{}, err
 	}
@@ -87,7 +96,7 @@ func Run(o Options) (Result, error) {
 			hashes[name] = placeholderHash(name, secret)
 		}
 	}
-	cfg, err := c.airlockConfig(user, hashes, secret)
+	cfg, err := c.airlockConfig(user, hashes, secrets{secret, sessionKey})
 	if err != nil {
 		return Result{}, err
 	}

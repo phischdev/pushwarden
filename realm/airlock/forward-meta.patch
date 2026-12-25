@@ -1,0 +1,521 @@
+From dd1e43a6c8f178bd9e5ba4ffc0b6d818c0695880 Mon Sep 17 00:00:00 2001
+From: phischdev <7772659+phischdev@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 23:27:53 +0100
+Subject: [PATCH 17/18] feat(providers): option to stop forwarding
+ agent-supplied `_meta`
+
+The `_meta` an agent puts on `tools/call` is forwarded to the upstream MCP
+server. It is not part of the arguments an operator approves, not covered by
+a grant's fingerprint and not written to the audit log. A server that reads
+options from `_meta` can therefore be steered in a way the approver never
+sees.
+
+Add `forward_meta` to stdio, SSE and HTTP providers (default `true`, so
+nothing changes). With `false`, every key the agent supplied is dropped. Keys
+the gateway sets itself (`agentId`, `authenticatedAgentId`, the MCP protocol
+envelope) are still sent, and the gateway's own use of `_meta` (session ids,
+progress while a call waits) keeps working.
+
+Closes #215
+---
+ docs/reference/config.md         | 11 ++++++
+ schema.json                      |  9 +++++
+ src/backend/mcp-adapter.ts       |  6 +--
+ src/config/schema.ts             | 13 ++++++
+ src/pool/pool.ts                 |  1 +
+ test/agent-server.test.ts        | 67 +++++++++++++++++++++++++++++++
+ test/backend-adapters.test.ts    | 43 ++++++++++++++++++++
+ test/mcp-adapter-sandbox.test.ts | 26 ++++++++++++
+ test/runtime-pool-reload.test.ts | 15 +++++++
+ test/warden-forward-meta.test.ts | 68 ++++++++++++++++++++++++++++++++
+ test/warden-receipts.test.ts     | 19 ++++++---
+ 11 files changed, 270 insertions(+), 8 deletions(-)
+ create mode 100644 test/warden-forward-meta.test.ts
+
+diff --git a/docs/reference/config.md b/docs/reference/config.md
+index 388679d..5974852 100644
+--- a/docs/reference/config.md
++++ b/docs/reference/config.md
+@@ -92,9 +92,20 @@ providers:
+ | `upstream_instructions`         | all object forms       | `include`  | `ignore` drops the provider's own advertised instructions                                                     |
+ | `credential_probe`              | `stdio`, `sse`, `http` | —          | Read-only call that proves the credential works (see below)                                                   |
+ | `mcp_apps`                      | `stdio`, `sse`, `http` | `false`    | Proxy the provider's MCP Apps inline views ([details](../concepts/providers-and-tools.md#mcp-apps-inline-ui)) |
++| `forward_meta`                  | `stdio`, `sse`, `http` | `true`     | `false` drops agent-supplied `_meta` from tool calls (see below)                                              |
+ 
+ Built-ins can be written as the bare string `builtin` or as `{ type: builtin, enabled: false }`.
+ 
++### Agent-supplied `_meta`: `forward_meta`
++
++By default Airlock forwards the MCP `_meta` an agent puts on a tool call. `_meta` is not part of the
++arguments shown for approval or covered by a grant, and it is not written to the audit log. Set
++`forward_meta: false` for providers that act on `_meta` keys. Airlock then drops every key the agent
++supplied. Keys it sets itself are still sent: `agentId`, `authenticatedAgentId` (not on operator
++previews), and the MCP protocol envelope of newer protocol versions. Airlock's own use of `_meta` is unaffected: session ids
++(`dev.airlock/session`) and progress while a call waits for approval keep working, but the provider
++no longer receives the agent's progress token or trace context.
++
+ ### Add an HTTP provider with a bearer token while Airlock is running
+ 
+ Make a directory of provider credentials readable to Airlock. For a container,
+diff --git a/schema.json b/schema.json
+index 25707fa..06153b1 100644
+--- a/schema.json
++++ b/schema.json
+@@ -150,6 +150,9 @@
+                   "callback_agent": {
+                     "type": "string",
+                     "minLength": 1
++                  },
++                  "forward_meta": {
++                    "type": "boolean"
+                   }
+                 },
+                 "required": [
+@@ -258,6 +261,9 @@
+                   "callback_agent": {
+                     "type": "string",
+                     "minLength": 1
++                  },
++                  "forward_meta": {
++                    "type": "boolean"
+                   }
+                 },
+                 "required": [
+@@ -448,6 +454,9 @@
+                   "callback_agent": {
+                     "type": "string",
+                     "minLength": 1
++                  },
++                  "forward_meta": {
++                    "type": "boolean"
+                   }
+                 },
+                 "required": [
+diff --git a/src/backend/mcp-adapter.ts b/src/backend/mcp-adapter.ts
+index 8bd3473..2668364 100644
+--- a/src/backend/mcp-adapter.ts
++++ b/src/backend/mcp-adapter.ts
+@@ -47,7 +47,7 @@ function nonEmptyString(value: unknown): value is string {
+   return typeof value === 'string' && value.trim().length > 0;
+ }
+ 
+-function mcpRequestMeta(toolCall: ToolCall): McpRequestMeta | undefined {
++function mcpRequestMeta(toolCall: ToolCall, forwardMeta: boolean): McpRequestMeta | undefined {
+   const meta = toolCall.meta;
+   const downstreamSessionId = meta?.[DOWNSTREAM_SESSION_ID_META_KEY];
+   // Warden-Patch: only Airlock says what was approved, so both keys never pass through.
+@@ -57,7 +57,7 @@ function mcpRequestMeta(toolCall: ToolCall): McpRequestMeta | undefined {
+     // Warden-Patch: an agent never sets the traceparent a provider sees; Airlock does.
+     [TRACEPARENT_META_KEY]: _traceparent,
+     ...existing
+-  } = isRecord(meta?.[MCP_REQUEST_META_KEY]) ? meta[MCP_REQUEST_META_KEY] : {};
++  } = forwardMeta && isRecord(meta?.[MCP_REQUEST_META_KEY]) ? meta[MCP_REQUEST_META_KEY] : {};
+   const receiptId = meta?.[RECEIPT_ID_META_KEY] as string | undefined;
+   const approvedCall = meta?.[APPROVED_CALL_INTERNAL_META_KEY] as ApprovedCall | undefined;
+   const traceparent = meta?.[TRACEPARENT_INTERNAL_META_KEY] as string | undefined;
+@@ -141,7 +141,7 @@ export class McpBackendAdapter implements BackendAdapter {
+     }
+     const originalName = toolCall.tool.slice(prefix.length);
+     const sandbox = toolCall.meta?.sandbox as ResolvedSandboxConfig | undefined;
+-    const requestMeta = mcpRequestMeta(toolCall);
++    const requestMeta = mcpRequestMeta(toolCall, this.serverConfig?.forward_meta !== false);
+     const uploadPlan = toolCall.meta?.uploadPlan as UploadExecutionPlan | undefined;
+ 
+     const sessionId =
+diff --git a/src/config/schema.ts b/src/config/schema.ts
+index 4c03213..999e94b 100644
+--- a/src/config/schema.ts
++++ b/src/config/schema.ts
+@@ -99,6 +99,16 @@ const McpAppsFields = {
+   mcp_apps: z.boolean().optional(),
+ };
+ 
++/**
++ * Whether the `_meta` an agent puts on a tool call is forwarded to this provider. `_meta` is not part
++ * of the arguments an operator approves and is not written to the audit log, so `false` withholds it
++ * from providers that act on it. Keys Airlock or the MCP SDK sets itself are still sent.
++ * Absent means forward.
++ */
++const ForwardMetaFields = {
++  forward_meta: z.boolean().optional(),
++};
++
+ const CredentialProbeFields = {
+   credential_probe: CredentialProbeConfig.optional(),
+ };
+@@ -171,6 +181,7 @@ export const McpServerConfig = z.discriminatedUnion('type', [
+       ...CredentialProbeFields,
+       ...McpAppsFields,
+       ...ApprovalReceiptFields,
++      ...ForwardMetaFields,
+     })
+     .strict(),
+   z
+@@ -183,6 +194,7 @@ export const McpServerConfig = z.discriminatedUnion('type', [
+       ...CredentialProbeFields,
+       ...McpAppsFields,
+       ...ApprovalReceiptFields,
++      ...ForwardMetaFields,
+     })
+     .strict(),
+   z
+@@ -232,6 +244,7 @@ export const McpServerConfig = z.discriminatedUnion('type', [
+       ...CredentialProbeFields,
+       ...McpAppsFields,
+       ...ApprovalReceiptFields,
++      ...ForwardMetaFields,
+     })
+     .strict(),
+ ]);
+diff --git a/src/pool/pool.ts b/src/pool/pool.ts
+index 67ea491..621eb9e 100644
+--- a/src/pool/pool.ts
++++ b/src/pool/pool.ts
+@@ -30,6 +30,7 @@ const NON_CONNECTION_FIELDS = new Set([
+   'instructions',
+   'upstream_instructions',
+   'credential_probe',
++  'forward_meta',
+ ]);
+ 
+ /** A stable fingerprint of the settings a client is built from (key order does not matter). */
+diff --git a/test/agent-server.test.ts b/test/agent-server.test.ts
+index 8961594..9bc1707 100644
+--- a/test/agent-server.test.ts
++++ b/test/agent-server.test.ts
+@@ -14,6 +14,8 @@ import type { AgentConfig } from '../src/config/schema.js';
+ import type { AuditLogger } from '../src/audit/logger.js';
+ import { ToolRegistry } from '../src/registry/registry.js';
+ import { ExecBackendAdapter } from '../src/backend/exec-adapter.js';
++import { McpBackendAdapter } from '../src/backend/mcp-adapter.js';
++import type { ClientPool } from '../src/pool/pool.js';
+ 
+ // ─── Helpers ────────────────────────────────────────────────────────────────
+ 
+@@ -160,6 +162,71 @@ describe('call_tool — allowlist enforcement', () => {
+     });
+   });
+ 
++  it('keeps session ids and approval progress on calls to a forward_meta: false provider', async () => {
++    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
++    try {
++      const pool = {
++        isReady: () => true,
++        getInstructions: () => undefined,
++        listTools: () => Promise.resolve([{ name: 'create_pr', inputSchema: { type: 'object' } }]),
++        callTool: vi.fn().mockResolvedValue({ content: [{ type: 'text', text: 'ok' }] }),
++      };
++      const adapter = new McpBackendAdapter('github', pool as unknown as ClientPool, {
++        type: 'stdio',
++        enabled: true,
++        command: 'node',
++        args: [],
++        forward_meta: false,
++      });
++      const agentConfig = makeAgentConfig({ ask: ['github/*'], allow: ['airlock/*'] });
++      const allowlist = new AllowlistEngine({ agent1: agentConfig });
++      const registry = new ToolRegistry([adapter], allowlist, { agent1: agentConfig });
++      await registry.refresh();
++      const deps = makeDeps({
++        agentConfig,
++        allowlist,
++        registry,
++        resolveSessionId: (id) => `resolved-${id}`,
++      });
++      const client = await buildConnectedClient(deps);
++
++      const target = withReason({ repo: 'test' });
++      const onprogress = vi.fn();
++      const pending = client.callTool(
++        {
++          name: 'github_create_pr',
++          arguments: target,
++          _meta: { 'dev.airlock/session': 'chat-7', 'vendor.example/override': true },
++        },
++        { onprogress }
++      );
++      await vi.waitFor(() => expect(deps.hitlEngine.getPending()).toHaveLength(1));
++      await vi.advanceTimersByTimeAsync(15_000);
++      await vi.waitFor(() =>
++        expect(onprogress).toHaveBeenCalledWith(
++          expect.objectContaining({ message: 'Waiting for human approval' })
++        )
++      );
++      deps.hitlEngine.approve(deps.hitlEngine.getPending()[0].id);
++      await pending;
++
++      expect(pool.callTool).toHaveBeenCalledWith(
++        'github',
++        'create_pr',
++        expect.anything(),
++        {
++          agentId: 'resolved-chat-7',
++          authenticatedAgentId: 'agent1',
++          traceparent: expect.stringMatching(/^00-/), // Warden-Patch: call chains
++        },
++        undefined,
++        expect.any(AbortSignal)
++      );
++    } finally {
++      vi.useRealTimers();
++    }
++  });
++
+   it('rejects tool not in allowlist with MCP error', async () => {
+     const deps = makeDeps();
+     const client = await buildConnectedClient(deps);
+diff --git a/test/backend-adapters.test.ts b/test/backend-adapters.test.ts
+index e6e008e..930588b 100644
+--- a/test/backend-adapters.test.ts
++++ b/test/backend-adapters.test.ts
+@@ -1,4 +1,5 @@
+ import { describe, it, expect, vi } from 'vitest';
++import { buildAdapters } from '../src/backend/factory.js';
+ import { McpBackendAdapter } from '../src/backend/mcp-adapter.js';
+ import { ExecBackendAdapter } from '../src/backend/exec-adapter.js';
+ import { HttpBackendAdapter } from '../src/backend/http-adapter.js';
+@@ -123,6 +124,48 @@ describe('McpBackendAdapter', () => {
+     );
+   });
+ 
++  it.each([
++    ['stdio', { type: 'stdio', command: 'node' }],
++    ['sse', { type: 'sse', url: 'https://example.com/sse' }],
++    ['http', { type: 'http', url: 'https://example.com/mcp' }],
++  ])('drops agent-supplied request metadata for %s with forward_meta: false', async (_, server) => {
++    const config = GatewayConfig.parse({
++      providers: { messages: { ...server, forward_meta: false } },
++    });
++    const pool = makePool({ getMcpIds: vi.fn().mockReturnValue(['messages']) });
++    const adapter = buildAdapters(config, pool).find((a) => a.id === 'mcp:messages')!;
++    const call = {
++      tool: 'messages/get_chat_messages',
++      args: { chat_guid: 'chat-1' },
++      agentId: 'configured-agent',
++      meta: {
++        downstreamSessionId: 'session-agent-1',
++        mcpRequestMeta: {
++          progressToken: 'progress-1',
++          agentId: 'forged-agent',
++          'dev.airlock/session': 'chat-7',
++          'vendor.example/override': { recipient: 'someone-else' },
++        },
++      },
++    };
++
++    await adapter.call(call);
++    expect(pool.callTool).toHaveBeenLastCalledWith(
++      'messages',
++      'get_chat_messages',
++      { chat_guid: 'chat-1' },
++      { agentId: 'session-agent-1', authenticatedAgentId: 'configured-agent' }
++    );
++
++    await adapter.call({ ...call, meta: { ...call.meta, operatorPreview: true } });
++    expect(pool.callTool).toHaveBeenLastCalledWith(
++      'messages',
++      'get_chat_messages',
++      { chat_guid: 'chat-1' },
++      { agentId: 'session-agent-1' }
++    );
++  });
++
+   it('isolates operator preview reads by omitting authenticatedAgentId', async () => {
+     const pool = makePool({
+       callTool: vi.fn().mockResolvedValue({ content: [{ type: 'text', text: 'ok' }] }),
+diff --git a/test/mcp-adapter-sandbox.test.ts b/test/mcp-adapter-sandbox.test.ts
+index 0ae7af1..23d051e 100644
+--- a/test/mcp-adapter-sandbox.test.ts
++++ b/test/mcp-adapter-sandbox.test.ts
+@@ -280,6 +280,32 @@ describe('McpBackendAdapter sandbox', () => {
+     });
+   });
+ 
++  it('drops agent-supplied request metadata in ephemeral sandboxed calls with forward_meta: false', async () => {
++    const { McpBackendAdapter } = await import('../src/backend/mcp-adapter.js');
++
++    const adapter = new McpBackendAdapter('messages', makePool(), {
++      ...stdioConfig,
++      forward_meta: false,
++    });
++
++    await adapter.call({
++      tool: 'messages/get_chat_messages',
++      args: { chat_guid: 'chat-1' },
++      agentId: 'agent1',
++      meta: {
++        sandbox: baseSandbox,
++        downstreamSessionId: 'session-agent-1',
++        mcpRequestMeta: { progressToken: 'progress-1', 'vendor.example/override': true },
++      },
++    });
++
++    expect(mockCallTool).toHaveBeenCalledWith({
++      name: 'get_chat_messages',
++      arguments: { chat_guid: 'chat-1' },
++      _meta: { agentId: 'session-agent-1', authenticatedAgentId: 'agent1' },
++    });
++  });
++
+   it('does not use ephemeral spawn for SSE servers even with sandbox', async () => {
+     const { McpBackendAdapter } = await import('../src/backend/mcp-adapter.js');
+ 
+diff --git a/test/runtime-pool-reload.test.ts b/test/runtime-pool-reload.test.ts
+index a331e8f..4b612df 100644
+--- a/test/runtime-pool-reload.test.ts
++++ b/test/runtime-pool-reload.test.ts
+@@ -263,4 +263,19 @@ describe('ClientPool.reload', () => {
+     await vi.waitFor(() => expect(modes).toEqual(['auto', 'legacy', 'legacy']));
+     expect(stop).toHaveBeenCalledTimes(2);
+   });
++
++  it('does not reconnect when only forward_meta changes', async () => {
++    const connect = vi.spyOn(HttpMcpClient.prototype, 'connect').mockResolvedValue();
++    const stop = vi.spyOn(HttpMcpClient.prototype, 'stop').mockResolvedValue();
++    const svc = { type: 'http', url: 'http://127.0.0.1:1/mcp' };
++    const pool = new ClientPool({ svc: McpServerConfig.parse(svc) }, { healthCheck: false });
++    await pool.initialize();
++
++    for (const forward_meta of [false, true]) {
++      const next = { svc: McpServerConfig.parse({ ...svc, forward_meta }) };
++      expect(await pool.reload(next)).toEqual([]);
++    }
++    expect(connect).toHaveBeenCalledTimes(1);
++    expect(stop).not.toHaveBeenCalled();
++  });
+ });
+diff --git a/test/warden-forward-meta.test.ts b/test/warden-forward-meta.test.ts
+new file mode 100644
+index 0000000..972fda6
+--- /dev/null
++++ b/test/warden-forward-meta.test.ts
+@@ -0,0 +1,68 @@
++import { describe, expect, it, vi } from 'vitest';
++import {
++  APPROVED_CALL_INTERNAL_META_KEY,
++  McpBackendAdapter,
++  RECEIPT_ID_META_KEY,
++  TRACEPARENT_INTERNAL_META_KEY,
++} from '../src/backend/mcp-adapter.js';
++import type { McpServerConfig } from '../src/config/schema.js';
++import { APPROVED_CALL_META_KEY, RECEIPT_META_KEY } from '../src/hitl/receipts.js';
++
++// Warden-Patch: `forward_meta: false` withholds what the agent sent, never what Airlock itself says.
++const ours = `00-${'1'.repeat(32)}-${'2'.repeat(16)}-01`;
++const theirs = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
++const call = { agent: 'agent-a', tool: 'login/login', args: {} };
++
++async function sent(forward_meta?: boolean): Promise<Record<string, unknown>> {
++  const callTool = vi.fn().mockResolvedValue({ content: [] });
++  const pool = {
++    isReady: () => true,
++    getConnection: () => undefined,
++    listTools: () => Promise.resolve([]),
++    callTool,
++  };
++  const config = { type: 'http', url: 'http://x', forward_meta } as unknown as McpServerConfig;
++  await new McpBackendAdapter('login', pool as never, config).call({
++    tool: 'login/login',
++    args: {},
++    agentId: 'agent-a',
++    meta: {
++      downstreamSessionId: 's1',
++      mcpRequestMeta: {
++        hidden: 'do something else',
++        traceparent: theirs,
++        [RECEIPT_META_KEY]: 'forged',
++        [APPROVED_CALL_META_KEY]: 'forged',
++        authenticatedAgentId: 'someone-else',
++      },
++      [TRACEPARENT_INTERNAL_META_KEY]: ours,
++      [RECEIPT_ID_META_KEY]: 'r1',
++      [APPROVED_CALL_INTERNAL_META_KEY]: call,
++    },
++  });
++  const found = JSON.stringify(callTool.mock.calls[0]);
++  const meta = callTool.mock.calls[0]
++    .flatMap((a: unknown) => [a, (a as { _meta?: unknown } | undefined)?._meta])
++    .find((a: unknown) => a && typeof a === 'object' && 'authenticatedAgentId' in a);
++  expect(meta, found).toBeDefined();
++  return meta as Record<string, unknown>;
++}
++
++describe('Warden: forward_meta', () => {
++  const airlock = {
++    traceparent: ours,
++    [RECEIPT_META_KEY]: 'r1',
++    [APPROVED_CALL_META_KEY]: call,
++    agentId: 's1',
++    authenticatedAgentId: 'agent-a',
++  };
++
++  it('false: only what Airlock sets reaches the provider', async () => {
++    expect(await sent(false)).toEqual(airlock);
++  });
++
++  it('absent or true: the rest of the agent metadata passes, forged keys never do', async () => {
++    expect(await sent()).toEqual({ hidden: 'do something else', ...airlock });
++    expect(await sent(true)).toEqual({ hidden: 'do something else', ...airlock });
++  });
++});
+diff --git a/test/warden-receipts.test.ts b/test/warden-receipts.test.ts
+index 4a5f7d3..7706a3f 100644
+--- a/test/warden-receipts.test.ts
++++ b/test/warden-receipts.test.ts
+@@ -1,7 +1,7 @@
+ import { mkdtempSync, rmSync } from 'fs';
+ import { tmpdir } from 'os';
+ import { join } from 'path';
+-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+ import { parsePage } from '../src/audit/api.js';
+ import { AuditLogger } from '../src/audit/logger.js';
+ import { McpBackendAdapter } from '../src/backend/mcp-adapter.js';
+@@ -22,6 +22,8 @@ const loginConfig = McpServerConfig.parse({
+ });
+ const vaultConfig = McpServerConfig.parse({ type: 'http', url: 'http://vault/mcp' });
+ 
++/** `forward_meta` of both providers; the receipt and the chain must not depend on it. */
++let forward: boolean | undefined;
+ let dir: string;
+ let audit: AuditLogger;
+ let atVault: Meta[];
+@@ -47,8 +49,14 @@ beforeEach(() => {
+   });
+   registry = Object.assign(Object.create(ToolRegistry.prototype) as object, {
+     adapters: [
+-      new McpBackendAdapter('login', pool((m) => duringLogin(m)) as never, loginConfig),
+-      new McpBackendAdapter('vault', pool((m) => void atVault.push(m)) as never, vaultConfig),
++      new McpBackendAdapter('login', pool((m) => duringLogin(m)) as never, {
++        ...loginConfig,
++        forward_meta: forward,
++      }),
++      new McpBackendAdapter('vault', pool((m) => void atVault.push(m)) as never, {
++        ...vaultConfig,
++        forward_meta: forward,
++      }),
+     ],
+     agents: {
+       'agent-a': { tool_overrides: { 'login/use:login': { alias_of: 'login/login' } } },
+@@ -103,7 +111,8 @@ const get = (meta: Meta, o: { agent?: string; tool?: string } = {}) =>
+ const parents = (id: string) =>
+   audit.query({ requestIds: [id] }).map((r) => [r.result, r.covered_by]);
+ 
+-describe('Warden: approval receipts', () => {
++describe.each([undefined, false])('Warden: approval receipts, forward_meta %s', (setting) => {
++  beforeAll(() => void (forward = setting));
+   it.each(['approve', 'rule'] as const)(
+     'after %s the follow-up call tells its provider what was approved, once',
+     async (decision) => {
+@@ -191,7 +200,7 @@ describe('Warden: approval receipts', () => {
+     await get(forged);
+     expect(atVault[0].traceparent).not.toBe(forged.traceparent); // Warden-Patch: Airlock sets it
+     expect(atVault[0]).toEqual({
+-      other: 1,
++      ...(forward === false ? {} : { other: 1 }),
+       agentId: 'login',
+       authenticatedAgentId: 'login',
+       traceparent: expect.stringMatching(/^00-/), // Warden-Patch: call chains
+-- 
+2.56.1
+

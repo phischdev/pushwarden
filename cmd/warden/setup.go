@@ -41,7 +41,7 @@ func setupCommand(ctx context.Context, args []string, env func(string) string, o
 	fs.StringVar(&o.Input, "input", "warden.yaml", "warden.yaml mit domain, https und approval_timeout")
 	fs.StringVar(&o.Hashes, "hashes", "clients.json", "SHA-256 der Tokens je Client")
 	usage := map[string]string{
-		"render": "warden render [-input f] [-airlock f] [-hashes f] [-secret f] [-output f] [-tools f] [-output-owner uid] [-secret-copy f] [-secret-copy-owner uid] [-data dir] [-data-owner uid] [-draft f]",
+		"render": "warden render [-input f] [-airlock f] [-hashes f] [-secret f] [-session-key f] [-output f] [-tools f] [-output-owner uid] [-secret-copy f] [-secret-copy-owner uid] [-data dir] [-data-owner uid] [-draft f]",
 		"env":    "warden env [-input f]",
 		"token":  "warden token [-airlock f] [-hashes f] <agent>",
 		"tools":  "warden tools [-airlock f] [-tools f] <server>",
@@ -52,6 +52,7 @@ func setupCommand(ctx context.Context, args []string, env func(string) string, o
 	}
 	if args[0] == "render" {
 		fs.StringVar(&o.Secret, "secret", "management", "Management-Geheimnis, wird angelegt, wenn es fehlt")
+		fs.StringVar(&o.SessionKey, "session-key", "", "Schlüssel für Airlocks Session-IDs, wird angelegt, wenn er fehlt (Vorgabe: session-id-key neben -secret)")
 		fs.StringVar(&o.Output, "output", "airlock.generated.yaml", "erzeugte Konfiguration für Airlock")
 		fs.Var(owner{&o.OutputOwner}, "output-owner", "UID, der die erzeugte Konfiguration gehört (dann nur für ihn lesbar)")
 		fs.StringVar(&o.SecretCopy, "secret-copy", "", "das Geheimnis noch einmal, für die App")

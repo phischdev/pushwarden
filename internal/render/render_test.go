@@ -107,6 +107,19 @@ func TestRun(t *testing.T) {
 	if st, _ := os.Stat(o.Secret); st.Mode().Perm() != 0o400 {
 		t.Error(st.Mode())
 	}
+	// Der Session-Schlüssel entsteht daneben, eigenständig, und überlebt ein neues Management-Geheimnis.
+	key, err := os.ReadFile(filepath.Join(dir, "session-id-key"))
+	secret, _ := os.ReadFile(o.Secret)
+	if err != nil || len(key) != 64 || string(key) == string(secret) || !strings.Contains(string(before), string(key)) {
+		t.Error("Session-Schlüssel", err, len(key))
+	}
+	os.Remove(o.Secret)
+	if _, err = Run(o); err != nil {
+		t.Error(err)
+	}
+	if again, _ := os.ReadFile(filepath.Join(dir, "session-id-key")); string(again) != string(key) {
+		t.Error("Session-Schlüssel hat sich geändert")
+	}
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), ".") {

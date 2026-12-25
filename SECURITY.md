@@ -48,7 +48,7 @@ We assume that an **agent can be taken over**, for example by instructions hidde
 ### Known weaknesses
 
 - An approved call can be sent twice if the MCP server's error contains text such as "session not found" ([Airlock #217](https://github.com/airlock-dev/airlock/issues/217)). "Once" means one approval, not a guarantee of exactly one execution.
-- `_meta` fields from the agent are passed to the MCP server but not shown to you ([Airlock #215](https://github.com/airlock-dev/airlock/issues/215)).
+- If you set `forward_meta: true` for a server, it gets `_meta` fields from the agent that are not shown to you ([Airlock #215](https://github.com/airlock-dev/airlock/issues/215)). Off by default.
 - Airlock's dependencies had open `npm audit` findings when we reviewed the version we use. We rate them as not reachable here, without proof.
 - In the compose setup, the gateway and the app can reach the internet. The NixOS module blocks that.
 - The audit log contains arguments in clear text.

@@ -21,7 +21,7 @@ func merged(t *testing.T, airlock string) (map[string]any, []string, error) {
 	if err := c.readAgents(user); err != nil {
 		return nil, nil, err
 	}
-	out, err := c.airlockConfig(user, map[string]string{"bot": "h"}, "geheim")
+	out, err := c.airlockConfig(user, map[string]string{"bot": "h"}, secrets{"geheim", "sitzung"})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -103,6 +103,7 @@ func TestFixedValuesAreNotOverwrittenSilently(t *testing.T) {
 		"server: { expose_hook_api: true }":                          "server.expose_hook_api",
 		"server: { management_api: { host: 0.0.0.0 } }":              "server.management_api.host",
 		"server: { management_api: { api_secret: hunter2 } }":        "server.management_api.api_secret",
+		"server: { session_id_key: hunter2 }":                        "server.session_id_key",
 		"server: { management_api: { insecure_remote_bind: true } }": "server.management_api.insecure_remote_bind",
 		"approvals: { provider: { type: stdio } }":                   "approvals.provider",
 		"approvals: { timeout_ms: 5 }":                               "approval_timeout in warden.yaml",
@@ -148,5 +149,15 @@ func TestPlainSecretIsOnlyANote(t *testing.T) {
 	_, notes, err := merged(t, "providers: { github: { headers: { Authorization: Bearer hunter2, X-Key: '${K}', Accept: x } } }")
 	if err != nil || len(notes) != 1 || !strings.Contains(notes[0], "providers.github.headers.Authorization") || strings.Contains(notes[0], "hunter2") {
 		t.Error(notes, err)
+	}
+}
+
+// _meta vom Agenten und die Umgebung des Gateways bleiben zu, außer der Nutzer öffnet sie.
+func TestHiddenByDefault(t *testing.T) {
+	m, _, _ := merged(t, "providers: { a: { type: http, url: 'http://a:1/mcp' }, b: { type: http, url: 'http://b:1/mcp', forward_meta: true }, c: { type: builtin } }\nclis: { x: { commands: {} }, y: { inherit_env: true } }\nagents: { bot: {} }")
+	for path, want := range map[string]any{"providers|a|forward_meta": false, "providers|b|forward_meta": true, "clis|x|inherit_env": false, "clis|y|inherit_env": true, "providers|c|forward_meta": nil, "providers|airlock|forward_meta": nil} {
+		if got := at(m, path); got != want {
+			t.Errorf("%s = %v", path, got)
+		}
 	}
 }

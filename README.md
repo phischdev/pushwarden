@@ -119,7 +119,7 @@ There has been no external security audit. Read [SECURITY.md](SECURITY.md) befor
 
 ## Changes to Airlock
 
-We run Airlock 0.4.1 with fifteen patches, all kept as plain files in [`realm/airlock`](realm/airlock). [docs/patches.md](docs/patches.md) lists each one, why it exists and what we reported upstream.
+We run Airlock 0.4.1 with eighteen patches, all kept as plain files in [`realm/airlock`](realm/airlock). [docs/patches.md](docs/patches.md) lists each one, why it exists and what we reported upstream.
 
 ## Documentation
 

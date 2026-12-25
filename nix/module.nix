@@ -65,6 +65,9 @@ in
       assertion = cfg.render.enable || cfg.airlockConfig != null;
       message = "services.warden: airlockConfig setzen oder render.enable.";
     } {
+      assertion = cfg.render.enable || lib.hasInfix "session_id_key:" cfg.renderedConfig;
+      message = "services.warden: airlock.yaml braucht server.session_id_key (eigener Zufallswert, z. B. \"\${SESSION_ID_KEY}\" aus files.airlockEnv). Sonst überstehen Regeln für eine Session keinen Neustart.";
+    } {
       assertion = lib.hasInfix "image: warden-airlock:${builtins.substring 0 7 airlock.rev}-" (builtins.readFile ../realm/compose.yaml);
       message = "services.warden: Image-Tag in realm/compose.yaml passt nicht zum Airlock-Commit im Dockerfile.";
     }];

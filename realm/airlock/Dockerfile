@@ -22,7 +22,7 @@ RUN npm ci --ignore-scripts \
 #   list-rules          POST /hitl/rules: one rule over several agents, groups and namespaces, replaced in one step;
 #                       a block always wins; the audit log names the request or rule
 #   forward-cancel      when the agent cancels, the MCP server behind Airlock is told
-#   stable-session      session ids are derived, so rules per session survive a restart
+#   stable-session      server.session_id_key: session ids are derived from it, so rules per session survive a restart
 #   approval-receipt    a provider with approval_receipt gets a one-time receipt with every approved call; its follow-up call
 #                       tells the next provider what was approved, and the audit log links both;
 #                       only a rule for exactly this call allows such a tool, blocks hold in every width
@@ -35,8 +35,12 @@ RUN npm ci --ignore-scripts \
 #   tool-groups-grants  rules over nodes (service, service:level); GET /admin/policy shows the tree
 #   call-chain          every call to a provider carries a W3C traceparent; a call back with it is linked to its cause
 #                       in the audit log (caused_by, trace_id), checked, granting nothing
+#   gate-unknown-result only an explicit approval lets a call run, never a cancelled or unknown result
+#   forward-meta        forward_meta: false keeps _meta of the agent from the provider; what Airlock sets still goes out
+#   cli-env             inherit_env: false keeps the gateway's secrets from CLI tools
 COPY session-in-request.patch grant-this-call.patch deny-grants.patch policy-view.patch audit-pages.patch list-rules.patch forward-cancel.patch stable-session.patch approval-receipt.patch \
-  tool-groups-config.patch tool-groups-resolve.patch tool-groups-decide.patch tool-groups-names.patch tool-groups-grants.patch call-chain.patch /tmp/
+  tool-groups-config.patch tool-groups-resolve.patch tool-groups-decide.patch tool-groups-names.patch tool-groups-grants.patch call-chain.patch \
+  gate-unknown-result.patch forward-meta.patch cli-env.patch /tmp/
 RUN patch -p1 --forward < /tmp/session-in-request.patch \
   && patch -p1 --forward < /tmp/grant-this-call.patch \
   && patch -p1 --forward < /tmp/deny-grants.patch \
@@ -51,7 +55,10 @@ RUN patch -p1 --forward < /tmp/session-in-request.patch \
   && patch -p1 --forward < /tmp/tool-groups-decide.patch \
   && patch -p1 --forward < /tmp/tool-groups-names.patch \
   && patch -p1 --forward < /tmp/tool-groups-grants.patch \
-  && patch -p1 --forward < /tmp/call-chain.patch
+  && patch -p1 --forward < /tmp/call-chain.patch \
+  && patch -p1 --forward < /tmp/gate-unknown-result.patch \
+  && patch -p1 --forward < /tmp/forward-meta.patch \
+  && patch -p1 --forward < /tmp/cli-env.patch
 # Nur tsc: die Web-Oberfläche (build:web) braucht "airlock gateway" nicht.
 RUN npx --no-install tsc && npm prune --omit=dev --ignore-scripts
 

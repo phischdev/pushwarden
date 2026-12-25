@@ -123,7 +123,7 @@ behaelter() { # NAME BILD NUTZER SPEICHER PIDS TMPFS MOUNTS PORTS NETZE
   pruefe "$c Netze" "$(insp $c '.NetworkSettings.Networks|keys')" "$9"
   pruefe "$c Namensräume des Hosts" "$(insp $c '.HostConfig|[.PidMode,(.NetworkMode=="host"),(.IpcMode=="host")]')" '["",false,false]'
 }
-behaelter "$A" warden-airlock:e2057ba-w12 10010:10010 402653184 100 '{"/tmp":"size=16m,mode=1777"}' \
+behaelter "$A" warden-airlock:e2057ba-w13 10010:10010 402653184 100 '{"/tmp":"size=16m,mode=1777"}' \
   '[["/config/airlock.yaml",false],["/data",true]]' '{}' '[]'
 behaelter "$P" warden-probe:1 10012:10012 134217728 50 '{}' '[]' '{}' "[\"${PROJEKT}_intern\"]"
 pruefe "Netz intern: internal, IPv6" "$(insp "${PROJEKT}_intern" '[.Internal,.EnableIPv6]')" '[true,false]'

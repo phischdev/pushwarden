@@ -31,7 +31,7 @@ Rules, passkeys and the log stay. Calls that are waiting are cancelled.
 | `airlock.yaml`, `warden.yaml`, `secrets.env` | your configuration, credentials for MCP servers | yes, encrypted |
 | `warden_app-data` | passkeys (public keys), devices, push key | yes |
 | `warden_gateway-data` | rules, audit log with arguments | yes, encrypted |
-| `warden_state` | management secret, hashes of the agents' tokens | yes, otherwise every agent needs a new token |
+| `warden_state` | management secret, session key, hashes of the agents' tokens | yes, otherwise every agent needs a new token |
 | `warden_config` | generated | no |
 
 Stop the services so that the databases are consistent:

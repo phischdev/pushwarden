@@ -8,7 +8,8 @@ let
   rev = lib.head (lib.splitString " " (lib.elemAt (lib.splitString "airlock.git#" dockerfile) 1));
   # Reihenfolge wie im Dockerfile
   patches = [ "session-in-request" "grant-this-call" "deny-grants" "policy-view" "audit-pages" "list-rules" "forward-cancel" "stable-session" "approval-receipt"
-    "tool-groups-config" "tool-groups-resolve" "tool-groups-decide" "tool-groups-names" "tool-groups-grants" "call-chain" ];
+    "tool-groups-config" "tool-groups-resolve" "tool-groups-decide" "tool-groups-names" "tool-groups-grants" "call-chain"
+    "gate-unknown-result" "forward-meta" "cli-env" ];
   nodejs = pkgs.nodejs_22;
 
   airlock = pkgs.buildNpmPackage {
@@ -58,7 +59,7 @@ in
     nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.python3 ];
     buildPhase = ''
       npm_config_nodedir=${nodejs} npm rebuild better-sqlite3 --build-from-source
-      HOME=$PWD npx --no-install vitest run test/warden-*.test.ts
+      HOME=$PWD npx --no-install vitest run --testTimeout=60000 --hookTimeout=60000 test/warden-*.test.ts test/stable-session-ids.test.ts test/middleware/core-middlewares.test.ts test/cli-adapter.test.ts
     '';
     installPhase = "touch $out";
   });

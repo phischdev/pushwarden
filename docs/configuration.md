@@ -81,6 +81,11 @@ An agent without `services` follows Airlock's own patterns and profiles instead.
 
 A few settings are fixed, because the approval depends on them: the management API stays on 127.0.0.1, every agent needs a token, only the app decides, and no argument is hidden from you. If `airlock.yaml` says otherwise, `apply` stops and names the key.
 
+Two of Airlock's defaults are the other way round here. You can switch them back per entry:
+
+- `forward_meta` (provider): `_meta` that an agent adds to a call is not part of what you approve, so it stays out. Set it to `true` for a server that needs it.
+- `inherit_env` (`clis`): a command line tool does not get the gateway's environment, which holds your secrets. Give it what it needs with `env`.
+
 ## warden.yaml
 
 | Key | Meaning | Default |
