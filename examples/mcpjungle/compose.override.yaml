@@ -1,0 +1,28 @@
+# MCPJungle in front of all your MCP servers. Docker Compose reads this file automatically when it sits next to
+# compose.yaml. Register servers with MCPJungle's CLI against http://127.0.0.1:8080 (see its README); PushWarden
+# only talks to MCPJungle. Change the database password before you use this for real.
+services:
+  mcpjungle-db:
+    image: postgres:17
+    restart: unless-stopped
+    environment: { POSTGRES_USER: mcpjungle, POSTGRES_PASSWORD: mcpjungle, POSTGRES_DB: mcpjungle }
+    volumes: ["mcpjungle-db:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mcpjungle"]
+      interval: 10s
+      retries: 5
+    networks: [jungle]
+  mcpjungle:
+    image: ghcr.io/mcpjungle/mcpjungle:latest-stdio
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://mcpjungle:mcpjungle@mcpjungle-db:5432/mcpjungle
+      SERVER_MODE: development
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on: { mcpjungle-db: { condition: service_healthy } }
+    # "inside" is PushWarden's network without internet; "jungle" lets MCPJungle reach its database and the internet.
+    networks: [inside, jungle]
+volumes:
+  mcpjungle-db: {}
+networks:
+  jungle: {}

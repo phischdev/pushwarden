@@ -1,0 +1,4 @@
+# Only for e2e/login.sh.
+domain: localhost
+https: none
+approval_timeout: 5m

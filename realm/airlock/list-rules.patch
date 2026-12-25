@@ -1,0 +1,1873 @@
+From df9237ed4deb11f6373fb13661b6bf1439e6566b Mon Sep 17 00:00:00 2001
+From: warden <warden@localhost>
+Date: Sat, 19 Dec 2026 14:18:38 +0100
+Subject: [PATCH] Warden: rules over lists (POST /hitl/rules), groups, a block
+ always wins
+
+---
+ schema.json                      |   7 +
+ src/audit/db.ts                  |  12 +
+ src/audit/logger.ts              |   3 +
+ src/config/schema.ts             |   3 +
+ src/gateway.ts                   |  11 +
+ src/hitl/engine.ts               | 128 ++++++-
+ src/hitl/grant-api.ts            |  10 +-
+ src/hitl/grants.ts               | 170 ++++++---
+ src/hitl/policy-view.ts          |  30 +-
+ src/hitl/rule-api.ts             | 134 +++++++
+ src/hitl/rules.ts                | 137 +++++++
+ src/hitl/runtime.ts              |   1 +
+ src/middleware/core/hitl-gate.ts |  57 +--
+ test/warden-deny-grant.test.ts   |  42 ++-
+ test/warden-policy-view.test.ts  |  28 +-
+ test/warden-rules.test.ts        | 613 +++++++++++++++++++++++++++++++
+ 16 files changed, 1290 insertions(+), 96 deletions(-)
+ create mode 100644 src/hitl/rule-api.ts
+ create mode 100644 src/hitl/rules.ts
+ create mode 100644 test/warden-rules.test.ts
+
+diff --git a/schema.json b/schema.json
+index dad9d38..2f8b5ae 100644
+--- a/schema.json
++++ b/schema.json
+@@ -1448,6 +1448,13 @@
+               "type": "string"
+             }
+           },
++          "groups": {
++            "type": "array",
++            "items": {
++              "type": "string",
++              "pattern": "^[a-z0-9][a-z0-9-]*$"
++            }
++          },
+           "inherit_default": {
+             "default": true,
+             "type": "boolean"
+diff --git a/src/audit/db.ts b/src/audit/db.ts
+index a2424f4..72433ce 100644
+--- a/src/audit/db.ts
++++ b/src/audit/db.ts
+@@ -354,6 +354,18 @@ export class AuditDb {
+     this.stmts.revokeGrant.run({ id, revoked_at: new Date().toISOString() });
+   }
+ 
++  /** Warden-Patch: end one grant and start another, or change nothing if the first is not active. */
++  replaceGrant(id: string, entry: ApprovalGrantEntry): boolean {
++    return this.db.transaction(() => {
++      const row = this.getGrantById(id);
++      const now = new Date().toISOString();
++      if (!row || row.revoked_at || (row.expires_at && row.expires_at <= now)) return false;
++      this.stmts.revokeGrant.run({ id, revoked_at: now });
++      this.stmts.insertGrant.run(entry);
++      return true;
++    })();
++  }
++
+   getActiveGrants(): ApprovalGrantEntry[] {
+     return this.stmts.getActiveGrants.all(new Date().toISOString()) as ApprovalGrantEntry[];
+   }
+diff --git a/src/audit/logger.ts b/src/audit/logger.ts
+index 2d0d27c..381420d 100644
+--- a/src/audit/logger.ts
++++ b/src/audit/logger.ts
+@@ -196,6 +196,9 @@ export class AuditLogger {
+   revokeGrant(id: string): void {
+     this.db.revokeGrant(id);
+   }
++  replaceGrant(id: string, entry: ApprovalGrantEntry): boolean {
++    return this.db.replaceGrant(id, entry);
++  }
+   getActiveGrants(): ApprovalGrantEntry[] {
+     return this.db.getActiveGrants();
+   }
+diff --git a/src/config/schema.ts b/src/config/schema.ts
+index 5c56ae8..61ef78f 100644
+--- a/src/config/schema.ts
++++ b/src/config/schema.ts
+@@ -791,6 +791,9 @@ export const AgentConfig = z
+       )
+       .optional(),
+     extends: z.array(z.string()).default([]),
++    // Warden-Patch: groups an approval rule can name instead of single agents. Membership is only
++    // what is listed here; an agent's name never puts it in a group.
++    groups: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]*$/)).optional(),
+     // Opt out of the top-level `default_profile` (which every agent otherwise inherits).
+     // Set false for a locked-down agent that must get nothing implicitly. No effect when
+     // `default_profile` is unset.
+diff --git a/src/gateway.ts b/src/gateway.ts
+index af72ac4..bc47a38 100644
+--- a/src/gateway.ts
++++ b/src/gateway.ts
+@@ -14,6 +14,7 @@ import { HitlEngine } from './hitl/engine.js';
+ import { HitlBatcher } from './hitl/batcher.js';
+ import { createGrantStore, engineOptionsFromConfig, wireBatcher } from './hitl/runtime.js';
+ import { buildPolicyView } from './hitl/policy-view.js';
++import { registerRuleRoutes, ruleCatalog } from './hitl/rule-api.js';
+ import { AuditLogger } from './audit/logger.js';
+ import { hitlApiPlugin } from './hitl/api.js';
+ import { auditApiPlugin } from './audit/api.js';
+@@ -370,6 +371,16 @@ export class Gateway {
+       adminApp.get('/admin/tools', (_request, reply) => {
+         return reply.send({ tools: this.registry.getAllTools(), errors: [] });
+       });
++      // Warden-Patch: only here, not on the mobile API.
++      registerRuleRoutes(
++        adminApp,
++        () => this.hitlEngine,
++        () =>
++          ruleCatalog(
++            this.config,
++            this.registry.getAllTools().map((tool) => tool.name)
++          )
++      );
+       // Warden-Patch: the rules as loaded, per agent and aliased tool. Read-only.
+       adminApp.get('/admin/policy', (_request, reply) => {
+         return reply.send(
+diff --git a/src/hitl/engine.ts b/src/hitl/engine.ts
+index 5cd9696..2de8c43 100644
+--- a/src/hitl/engine.ts
++++ b/src/hitl/engine.ts
+@@ -13,6 +13,14 @@ import {
+   type GrantScope,
+   type GrantSpec,
+ } from './grants.js';
++import {
++  RULE_AGENT_ID,
++  RuleError,
++  callNode,
++  type CallNode,
++  type RuleInput,
++  type WhatNode,
++} from './rules.js';
+ import { childLogger } from '../util/logger.js';
+ 
+ const log = childLogger('hitl-engine');
+@@ -417,6 +425,7 @@ export class HitlEngine implements ApprovalApi {
+     escalated?: boolean;
+     escalationReason?: string;
+     session?: string;
++    sessionId?: string;
+     plan?: PlanEntry[];
+     batchId?: string;
+     batchCode?: string;
+@@ -441,6 +450,8 @@ export class HitlEngine implements ApprovalApi {
+           ? { tier: r.subject.tier, provider: r.subject.provider, escalated: r.subject.escalated }
+           : {}),
+         ...(r.subject?.sessionLabel ? { session: r.subject.sessionLabel } : {}),
++        // Warden-Patch: what a session node of a rule has to name.
++        ...(r.subject?.sessionId ? { sessionId: r.subject.sessionId } : {}),
+         ...(r.escalationReason ? { escalationReason: r.escalationReason } : {}),
+         ...(r.plan ? { plan: r.plan } : {}),
+         ...(batch ? { batchId: batch.id, batchCode: batch.code } : {}),
+@@ -473,12 +484,7 @@ export class HitlEngine implements ApprovalApi {
+     return this.grants.consume(subject);
+   }
+ 
+-  /** Warden-Patch: best allow grant covering this call, without consuming it. */
+-  findGrant(subject: ApprovalSubject): Grant | undefined {
+-    return this.grants.find(subject);
+-  }
+-
+-  /** Warden-Patch: narrowest block covering this call. */
++  /** Warden-Patch: a block covering this call. It wins over every allow, however narrow. */
+   findDenyGrant(subject: ApprovalSubject): Grant | undefined {
+     return this.grants.findDeny(subject);
+   }
+@@ -526,6 +532,114 @@ export class HitlEngine implements ApprovalApi {
+     return denied;
+   }
+ 
++  /** Warden-Patch: whether any block is active. */
++  hasBlocks(): boolean {
++    return this.grants.hasBlocks();
++  }
++
++  /**
++   * Warden-Patch: put a rule in force, optionally ending an older grant in the same transaction and
++   * deciding the request it was made from. Everything is checked first; there is no await in here,
++   * so no call can see the old rule gone and the new one missing.
++   */
++  applyRule(input: RuleInput): { rule: Grant; approved: string[]; denied: string[] } {
++    const deny = input.effect === 'deny';
++    if (input.durationMs > this.opts.maxGrantDurationMs) {
++      throw new RuleError(400, 'duration_ms is longer than this gateway allows', 'duration_ms');
++    }
++    input.who.forEach((node, i) => {
++      if (node.kind === 'session' && !this.knowsSession(node.agent, node.session)) {
++        throw new RuleError(400, 'unknown session', 'who', i);
++      }
++    });
++    const req = input.request === undefined ? undefined : this.pending.get(input.request);
++    if (input.request !== undefined && (req?.kind !== 'call' || !req.subject)) {
++      throw new RuleError(404, 'request is no longer open', 'request');
++    }
++    const scope: GrantScope = { kind: 'any', any: this.resolveWhat(input, req) };
++    const rule = this.grants.build({
++      agentId: RULE_AGENT_ID,
++      who: input.who,
++      scope,
++      source: req ? 'approval' : 'operator',
++      ...(req ? { approvalId: req.id } : {}),
++      label:
++        input.label ??
++        `${deny ? 'deny ' : ''}${describeScope(scope)} for ${formatDuration(input.durationMs)}`,
++      expiresAt: new Date(Date.now() + input.durationMs).toISOString(),
++      ...(deny ? { effect: 'deny' as const } : {}),
++    });
++    // The operator saw this exact call, so `escalated` does not stand in the way here.
++    if (req?.subject && !this.grants.covers(rule, req.subject, true)) {
++      throw new RuleError(400, 'the rule does not cover the request', 'request');
++    }
++    if (!this.grants.add(rule, input.replaces)) {
++      throw new RuleError(409, 'the rule to replace is no longer active', 'replaces');
++    }
++    if (deny) {
++      // Covers the request itself as well.
++      return { rule, approved: [], denied: this.sweepPendingDeny(rule) };
++    }
++    if (req) {
++      if (req.ticket) {
++        req.ticket.grantMeta = { grantId: rule.id, expiresAt: rule.expiresAt, hasUseCap: false };
++      }
++      this.approveRequest(req);
++    }
++    return { rule, approved: [...(req ? [req.id] : []), ...this.sweepPending(rule)], denied: [] };
++  }
++
++  /** What the operator saw when a `call` grant was made from a request, as a rule would list it. */
++  shownCall(grant: Grant): CallNode | undefined {
++    if (grant.scope.kind !== 'call' || !grant.approvalId) return undefined;
++    const row = (this.auditLogger as { getHitlById?: AuditLogger['getHitlById'] }).getHitlById?.(
++      grant.approvalId
++    );
++    // The request of a plan is another tool's: its arguments are the whole plan.
++    if (row?.tool !== grant.scope.tool) return undefined;
++    const { _airlock: _context, ...args } = JSON.parse(row.args) as Record<string, unknown>;
++    return callNode(grant.scope.tool, grant.scope.fingerprint, args);
++  }
++
++  /** Fill in the call a `call` node stands for, see RuleWhat. */
++  private resolveWhat(input: RuleInput, req: PendingRequest | undefined): WhatNode[] {
++    return input.what.flatMap((node, i): WhatNode[] => {
++      if (node.kind !== 'call') return [node];
++      if (req?.subject) return [callNode(req.subject.tool, req.subject.fingerprint, req.args)];
++      if (input.replaces === undefined) {
++        throw new RuleError(400, 'call needs the request it stands for', 'what', i);
++      }
++      const old = this.grants.list().find((g) => g.id === input.replaces);
++      if (!old) {
++        throw new RuleError(409, 'the rule to replace is no longer active', 'replaces');
++      }
++      const calls =
++        old.scope.kind === 'call'
++          ? [this.shownCall(old) ?? old.scope]
++          : old.scope.kind === 'any'
++            ? old.scope.any.filter((n): n is CallNode => n.kind === 'call')
++            : [];
++      if (calls.length === 0) {
++        throw new RuleError(400, 'the rule to replace covers no exact call', 'what', i);
++      }
++      return calls;
++    });
++  }
++
++  /** Session ids are the gateway's own; only ones an operator can have seen here are accepted. */
++  private knowsSession(agentId: string, sessionId: string): boolean {
++    for (const req of this.pending.values()) {
++      if (req.agentId === agentId && req.subject?.sessionId === sessionId) return true;
++    }
++    return this.grants
++      .list(agentId)
++      .some(
++        (g) =>
++          g.sessionId === sessionId ||
++          g.who?.some((n) => n.kind === 'session' && n.agent === agentId && n.session === sessionId)
++      );
++  }
++
+   /** Create a grant directly (operator pre-approval, not tied to a request). */
+   createOperatorGrant(params: {
+     agentId: string;
+@@ -725,6 +839,8 @@ export class HitlEngine implements ApprovalApi {
+     for (const other of [...this.pending.values()]) {
+       if (other.kind !== 'call' || !other.subject) continue;
+       if (!this.grants.covers(grant, other.subject)) continue;
++      // Warden-Patch: a block wins here too (a config reload can widen one over an open request).
++      if (this.grants.findDeny(other.subject)) continue;
+       // Every auto-approval spends a use, so maxUses holds. (An async request then also gets its
+       // own single-use call grant, which its retry consumes first.)
+       if (!this.grants.consume(other.subject, only)) break;
+diff --git a/src/hitl/grant-api.ts b/src/hitl/grant-api.ts
+index ebfc9ec..cf2de32 100644
+--- a/src/hitl/grant-api.ts
++++ b/src/hitl/grant-api.ts
+@@ -139,7 +139,8 @@ export function parseOperatorGrantInput(raw: unknown): {
+ export function serializeGrant(grant: Grant): Record<string, unknown> {
+   return {
+     id: grant.id,
+-    agentId: grant.agentId,
++    // Warden-Patch: a rule names its agents in `who` instead.
++    ...(grant.who ? { who: grant.who } : { agentId: grant.agentId }),
+     scope: grant.scope,
+     source: grant.source,
+     ...(grant.label ? { label: grant.label } : {}),
+@@ -237,7 +238,12 @@ export function registerGrantRoutes(
+   app.get(`${prefix}/grants`, async (request, reply) => {
+     if (!authorize(request, reply)) return;
+     const { agent } = request.query as { agent?: string };
+-    return { grants: engine.listGrants(agent).map(serializeGrant) };
++    return {
++      grants: engine.listGrants(agent).map((grant) => {
++        const call = engine.shownCall(grant);
++        return { ...serializeGrant(grant), ...(call ? { scope: call } : {}) };
++      }),
++    };
+   });
+ 
+   // Pre-approve without waiting for a request: "let research read gmail for the next hour".
+diff --git a/src/hitl/grants.ts b/src/hitl/grants.ts
+index b1e5ff2..5c1e61a 100644
+--- a/src/hitl/grants.ts
++++ b/src/hitl/grants.ts
+@@ -3,6 +3,15 @@ import type { ApprovalGrantEntry } from '../audit/db.js';
+ import { generateId } from '../util/id.js';
+ import { stableStringify } from '../util/stable-json.js';
+ import { childLogger } from '../util/logger.js';
++import {
++  describeWhat,
++  isExactCall,
++  whatCovers,
++  whoCovers,
++  whoIncludesAgent,
++  type WhatNode,
++  type WhoNode,
++} from './rules.js';
+ 
+ const log = childLogger('hitl-grants');
+ 
+@@ -41,7 +50,9 @@ export type GrantScope =
+   /** Any tool from one provider. */
+   | { kind: 'provider'; provider: string }
+   /** Any tool a named profile lists under allow/ask. */
+-  | { kind: 'profile'; profile: string };
++  | { kind: 'profile'; profile: string }
++  /** Warden-Patch: anything at least one of the nodes covers. Used by rules, together with `who`. */
++  | { kind: 'any'; any: WhatNode[] };
+ 
+ export type GrantSource = 'approval' | 'operator' | 'plan' | 'async';
+ 
+@@ -65,26 +76,11 @@ export interface Grant {
+    * covered calls are refused at once instead of asking. Never consumed, never auto-approves.
+    */
+   effect?: 'deny';
+-}
+-
+-/** Warden-Patch: how narrow a grant is, for deny-vs-allow precedence (higher = narrower). */
+-const KIND_RANK: Record<GrantScope['kind'], number> = {
+-  call: 4,
+-  tool: 3,
+-  profile: 2,
+-  tier: 1,
+-  provider: 1,
+-};
+-
+-/**
+- * Warden-Patch: true when grant `a` is strictly narrower than `b`: session-bound beats agent-wide,
+- * then call > tool > profile > tier/provider. Equal rank is not narrower, so a block wins ties.
+- */
+-export function narrowerThan(a: Grant, b: Grant): boolean {
+-  const sa = a.sessionId ? 1 : 0;
+-  const sb = b.sessionId ? 1 : 0;
+-  if (sa !== sb) return sa > sb;
+-  return KIND_RANK[a.scope.kind] > KIND_RANK[b.scope.kind];
++  /**
++   * Warden-Patch: set on rules, and then decides alone whom the grant applies to: `agentId` is
++   * RULE_AGENT_ID and `sessionId` is unset.
++   */
++  who?: WhoNode[];
+ }
+ 
+ /** Everything the gate knows about a call that needs approval. */
+@@ -144,12 +140,16 @@ export interface GrantPersistence {
+   consumeGrantUse?(id: string): boolean;
+   getGrantById?(id: string): ApprovalGrantEntry | undefined;
+   revokeGrant?(id: string): void;
++  /** Warden-Patch: revoke `id` and insert `entry` in one transaction; false if `id` is not active. */
++  replaceGrant?(id: string, entry: ApprovalGrantEntry): boolean;
+   getActiveGrants?(): ApprovalGrantEntry[];
+ }
+ 
+ export interface GrantStoreOptions {
+   /** Whether a named profile lists the tool under allow/ask (and doesn't deny it). */
+   profileCovers?: (profile: string, tool: string) => boolean;
++  /** Warden-Patch: whether an agent's config lists it in a group. */
++  groupCovers?: (group: string, agentId: string) => boolean;
+   now?: () => number;
+ }
+ 
+@@ -164,6 +164,7 @@ const SCOPE_PRIORITY: Record<GrantScope['kind'], number> = {
+   tier: 2,
+   provider: 3,
+   profile: 4,
++  any: 5,
+ };
+ 
+ /** How often a miss may re-read the database for grants created by another process. */
+@@ -192,9 +193,13 @@ export class GrantStore {
+     for (const row of rows) {
+       if (this.grants.has(row.id)) continue;
+       try {
+-        // Warden-Patch: a block stores its effect inside the scope JSON (no schema change).
+-        const { effect, ...rest } = JSON.parse(row.scope) as GrantScope & { effect?: string };
++        // Warden-Patch: effect and who are stored inside the scope JSON (no schema change).
++        const { effect, who, ...rest } = JSON.parse(row.scope) as GrantScope &
++          Pick<Grant, 'effect' | 'who'>;
+         const scope = rest as GrantScope;
++        if (scope.kind === 'any' && !(Array.isArray(scope.any) && Array.isArray(who))) {
++          throw new Error('rule without nodes');
++        }
+         this.grants.set(row.id, {
+           id: row.id,
+           agentId: row.agent_id,
+@@ -207,6 +212,7 @@ export class GrantStore {
+           ...(row.expires_at ? { expiresAt: row.expires_at } : {}),
+           ...(row.uses_remaining !== null ? { usesRemaining: row.uses_remaining } : {}),
+           ...(effect === 'deny' ? { effect: 'deny' as const } : {}),
++          ...(who ? { who } : {}),
+         });
+       } catch (err) {
+         log.warn({ err, id: row.id }, 'Skipping unreadable persisted grant');
+@@ -216,19 +222,60 @@ export class GrantStore {
+   }
+ 
+   create(input: Omit<Grant, 'id' | 'createdAt'>): Grant {
+-    const grant: Grant = {
+-      ...input,
+-      id: generateId(),
+-      createdAt: new Date(this.now()).toISOString(),
+-    };
++    const grant = this.build(input);
++    this.add(grant);
++    return grant;
++  }
++
++  /** Warden-Patch: a grant that is not in force yet, so a caller can check it before `add`. */
++  build(input: Omit<Grant, 'id' | 'createdAt'>): Grant {
++    return { ...input, id: generateId(), createdAt: new Date(this.now()).toISOString() };
++  }
++
++  /**
++   * Put a grant in force. Warden-Patch: with `replaces`, that grant ends in the same transaction;
++   * returns false, and changes nothing, if it is no longer active. The database goes first, so a
++   * failed write never leaves a grant that only this process knows.
++   */
++  add(grant: Grant, replaces?: string): boolean {
++    const entry = this.toEntry(grant);
++    if (replaces !== undefined) {
++      if (!this.isGrantActive(replaces)) return false;
++      if (this.persistence?.replaceGrant) {
++        if (!this.persistence.replaceGrant(replaces, entry)) return false;
++      } else {
++        this.persistence?.revokeGrant?.(replaces);
++        this.persistence?.insertGrant?.(entry);
++      }
++      this.grants.delete(replaces);
++    } else {
++      this.persistence?.insertGrant?.(entry);
++    }
+     this.grants.set(grant.id, grant);
+-    this.persistence?.insertGrant?.({
++    log.info(
++      {
++        id: grant.id,
++        agentId: grant.agentId,
++        scope: withoutArgs(grant.scope),
++        expiresAt: grant.expiresAt,
++        ...(grant.who ? { who: grant.who } : {}),
++        ...(replaces ? { replaces } : {}),
++      },
++      'Approval grant created'
++    );
++    return true;
++  }
++
++  private toEntry(grant: Grant): ApprovalGrantEntry {
++    return {
+       id: grant.id,
+       agent_id: grant.agentId,
+       session_id: grant.sessionId ?? null,
+-      scope: JSON.stringify(
+-        grant.effect === 'deny' ? { ...grant.scope, effect: 'deny' } : grant.scope
+-      ),
++      scope: JSON.stringify({
++        ...grant.scope,
++        ...(grant.effect === 'deny' ? { effect: 'deny' } : {}),
++        ...(grant.who ? { who: grant.who } : {}),
++      }),
+       source: grant.source,
+       approval_id: grant.approvalId ?? null,
+       label: grant.label ?? null,
+@@ -236,12 +283,7 @@ export class GrantStore {
+       expires_at: grant.expiresAt ?? null,
+       uses_remaining: grant.usesRemaining ?? null,
+       revoked_at: null,
+-    });
+-    log.info(
+-      { id: grant.id, agentId: grant.agentId, scope: grant.scope, expiresAt: grant.expiresAt },
+-      'Approval grant created'
+-    );
+-    return grant;
++    };
+   }
+ 
+   revoke(id: string): boolean {
+@@ -256,7 +298,20 @@ export class GrantStore {
+ 
+   list(agentId?: string): Grant[] {
+     this.prune();
+-    return [...this.grants.values()].filter((g) => !agentId || g.agentId === agentId);
++    return [...this.grants.values()].filter((g) => !agentId || this.includesAgent(g, agentId));
++  }
++
++  private includesAgent(grant: Grant, agentId: string): boolean {
++    if (!grant.who) return grant.agentId === agentId;
++    return grant.who.some((node) => whoIncludesAgent(node, agentId, this.options));
++  }
++
++  /** Warden-Patch: whether any block is active, so ungated calls can skip the lookup. */
++  hasBlocks(): boolean {
++    for (const grant of this.grants.values()) {
++      if (grant.effect === 'deny' && this.isActive(grant)) return true;
++    }
++    return false;
+   }
+ 
+   /** Check whether a grant is still active, honoring cross-process SQLite revocations. */
+@@ -290,14 +345,17 @@ export class GrantStore {
+     return best;
+   }
+ 
+-  /** Warden-Patch: the narrowest active block covering a subject (escalated calls included). */
++  /**
++   * Warden-Patch: the active block covering a subject (escalated calls included). With several, the
++   * one that holds longest, so the end date the agent is told is true.
++   */
+   findDeny(subject: ApprovalSubject): Grant | undefined {
+     this.prune();
+     let best: Grant | undefined;
+     for (const grant of this.grants.values()) {
+       if (grant.effect !== 'deny') continue;
+       if (!this.covers(grant, subject, true)) continue;
+-      if (!best || narrowerThan(grant, best)) best = grant;
++      if (!best || endOf(grant) > endOf(best)) best = grant;
+     }
+     return best;
+   }
+@@ -355,16 +413,25 @@ export class GrantStore {
+ 
+   covers(grant: Grant, subject: ApprovalSubject, forDeny = false): boolean {
+     if (!this.isActive(grant)) return false;
+-    if (grant.agentId !== subject.agentId) return false;
+-    if (grant.sessionId && grant.sessionId !== subject.sessionId) return false;
++    if (grant.who) {
++      if (!grant.who.some((node) => whoCovers(node, subject, this.options))) return false;
++    } else {
++      if (grant.agentId !== subject.agentId) return false;
++      if (grant.sessionId && grant.sessionId !== subject.sessionId) return false;
++    }
+ 
+     const scope = grant.scope;
+     if (scope.kind === 'call') {
+       if (subject.detectorEscalated && grant.source === 'plan') return false;
+       return scope.tool === subject.tool && scope.fingerprint === subject.fingerprint;
+     }
++    // Warden-Patch: an exact call inside a rule counts like a `call` grant, escalated or not.
++    if (scope.kind === 'any' && scope.any.some((node) => isExactCall(node, subject))) return true;
+     // Warden-Patch: a block may cover escalated calls; only an allow must not widen past a check.
+     if (subject.escalated && !forDeny) return false;
++    if (scope.kind === 'any') {
++      return scope.any.some((node) => whatCovers(node, subject, this.options));
++    }
+     // Event subscriptions (`event:<provider>/<name>`) must never be implicitly authorized by
+     // tool-level provider, tier, or profile grants — only an exact `call` or exact `tool` grant
+     // scoped to `event:<name>` may cover them.
+@@ -398,6 +465,21 @@ export class GrantStore {
+   }
+ }
+ 
++/** Warden-Patch: for the process log, which is no place for the arguments of a call. */
++function withoutArgs(scope: GrantScope): GrantScope {
++  if (scope.kind !== 'any') return scope;
++  return {
++    kind: 'any',
++    any: scope.any.map((n) =>
++      n.kind === 'call' ? { kind: n.kind, tool: n.tool, fingerprint: n.fingerprint } : n
++    ),
++  };
++}
++
++function endOf(grant: Grant): number {
++  return grant.expiresAt ? Date.parse(grant.expiresAt) : Number.POSITIVE_INFINITY;
++}
++
+ export function describeScope(scope: GrantScope): string {
+   switch (scope.kind) {
+     case 'call':
+@@ -410,6 +492,8 @@ export function describeScope(scope: GrantScope): string {
+       return `all ${scope.provider} tools`;
+     case 'profile':
+       return `tools in profile ${scope.profile}`;
++    case 'any':
++      return describeWhat(scope.any);
+   }
+ }
+ 
+diff --git a/src/hitl/policy-view.ts b/src/hitl/policy-view.ts
+index 1e71389..042758a 100644
+--- a/src/hitl/policy-view.ts
++++ b/src/hitl/policy-view.ts
+@@ -10,6 +10,8 @@ import { profileCoversTool } from './runtime.js';
+  */
+ export interface PolicyView {
+   agents: string[];
++  /** Configured groups and their agents, for the `group` node of a rule. */
++  groups: Record<string, string[]>;
+   tools: {
+     name: string;
+     /** The provider tool behind the alias. */
+@@ -18,8 +20,12 @@ export interface PolicyView {
+     available: boolean;
+     /** Namespace profiles (`ns:…`) that cover the tool. */
+     profiles: string[];
+-    /** `base`: the configured rule. Grants and blocks come on top, see GET /hitl/grants. */
+-    agents: Record<string, { base: Decision }>;
++    /**
++     * `base`: the configured rule. `deny` only where the config forbids a tool the agent would
++     * otherwise have, `none` where it simply has no access. Grants and blocks come on top, see
++     * GET /hitl/grants.
++     */
++    agents: Record<string, { base: Decision | 'none' }>;
+   }[];
+ }
+ 
+@@ -27,7 +33,7 @@ const NAMESPACE_PREFIX = 'ns:';
+ 
+ export interface PolicyViewDeps {
+   config: Config;
+-  allowlist: Pick<AllowlistEngine, 'evaluate'>;
++  allowlist: Pick<AllowlistEngine, 'evaluateDetailed'>;
+   registry: Pick<ToolRegistry, 'getAllTools'>;
+ }
+ 
+@@ -43,6 +49,16 @@ function aliases(config: Config): Map<string, string> {
+   return out;
+ }
+ 
++function baseRule(
++  allowlist: PolicyViewDeps['allowlist'],
++  agent: string,
++  tool: string
++): Decision | 'none' {
++  const { decision, candidates } = allowlist.evaluateDetailed(agent, tool);
++  if (decision === 'allow' || decision === 'ask') return decision;
++  return candidates.some((c) => c.source !== 'deny') ? 'deny' : 'none';
++}
++
+ export function buildPolicyView(deps: PolicyViewDeps): PolicyView {
+   const { config, allowlist, registry } = deps;
+   const offered = new Set(registry.getAllTools().map((t) => t.name));
+@@ -58,8 +74,12 @@ export function buildPolicyView(deps: PolicyViewDeps): PolicyView {
+       available: offered.has(original),
+       profiles: namespaces.filter((p) => profileCoversTool(config, p, name)),
+       agents: Object.fromEntries(
+-        agents.map((agentId) => [agentId, { base: allowlist.evaluate(agentId, name) }])
++        agents.map((agentId) => [agentId, { base: baseRule(allowlist, agentId, name) }])
+       ),
+     }));
+-  return { agents, tools };
++  const groups: Record<string, string[]> = {};
++  for (const agentId of agents) {
++    for (const group of config.agents[agentId].groups ?? []) (groups[group] ??= []).push(agentId);
++  }
++  return { agents, groups, tools };
+ }
+diff --git a/src/hitl/rule-api.ts b/src/hitl/rule-api.ts
+new file mode 100644
+index 0000000..04a0835
+--- /dev/null
++++ b/src/hitl/rule-api.ts
+@@ -0,0 +1,134 @@
++import type { FastifyInstance } from 'fastify';
++import { z } from 'zod';
++import type { Config } from '../config/loader.js';
++import type { HitlEngine } from './engine.js';
++import { serializeGrant } from './grant-api.js';
++import { RuleError, type RuleInput, type RuleWhat, type WhoNode } from './rules.js';
++
++/** Warden-Patch: create or replace a rule over several agents and namespaces, see rules.ts. */
++
++const MAX_NODES = 1000;
++/** "Allow everything" is a free pass: always with an end that is near. */
++export const MAX_FREE_PASS_MS = 7 * 24 * 60 * 60_000;
++
++const name = z.string().min(1).max(256);
++const Who = z.discriminatedUnion('kind', [
++  z.strictObject({ kind: z.literal('everyone') }),
++  z.strictObject({ kind: z.literal('group'), group: name }),
++  z.strictObject({ kind: z.literal('agent'), agent: name }),
++  z.strictObject({ kind: z.literal('session'), agent: name, session: name }),
++]);
++const What = z.discriminatedUnion('kind', [
++  z.strictObject({ kind: z.literal('everything') }),
++  z.strictObject({ kind: z.literal('profile'), profile: name }),
++  z.strictObject({ kind: z.literal('tool'), tool: name }),
++  z.strictObject({ kind: z.literal('call') }),
++]);
++const Body = z.strictObject({
++  effect: z.enum(['allow', 'deny']),
++  who: z.array(Who).min(1).max(MAX_NODES),
++  what: z.array(What).min(1).max(MAX_NODES),
++  duration_ms: z.number().int().positive(),
++  label: z.string().min(1).max(64).optional(),
++  replaces: name.optional(),
++  request: name.optional(),
++});
++
++/** What exists right now. Unknown names are refused instead of silently matching nothing. */
++export interface RuleCatalog {
++  agents: Set<string>;
++  groups: Set<string>;
++  profiles: Set<string>;
++  tools: Set<string>;
++}
++
++export function ruleCatalog(config: Config, offeredTools: string[]): RuleCatalog {
++  const holders = [...Object.values(config.agents), ...Object.values(config.profiles ?? {})];
++  const aliases = holders.flatMap((holder) =>
++    Object.entries(holder.tool_overrides ?? {})
++      .filter(([, override]) => override.alias_of)
++      .map(([alias]) => alias)
++  );
++  return {
++    agents: new Set(Object.keys(config.agents)),
++    groups: new Set(Object.values(config.agents).flatMap((agent) => agent.groups ?? [])),
++    profiles: new Set(Object.keys(config.profiles ?? {})),
++    tools: new Set([...offeredTools, ...aliases]),
++  };
++}
++
++export function parseRuleInput(raw: unknown, catalog: RuleCatalog): RuleInput {
++  const parsed = Body.safeParse(raw);
++  if (!parsed.success) {
++    const issue = parsed.error.issues[0];
++    const [field, index] = issue.path;
++    throw new RuleError(
++      400,
++      [issue.path.join('.'), issue.message].filter(Boolean).join(': '),
++      typeof field === 'string' ? field : undefined,
++      typeof index === 'number' ? index : undefined
++    );
++  }
++  const body = parsed.data;
++  body.who.forEach((node: WhoNode, i) => {
++    if (node.kind === 'group' && !catalog.groups.has(node.group)) {
++      throw new RuleError(400, `unknown group ${node.group}`, 'who', i);
++    }
++    if ((node.kind === 'agent' || node.kind === 'session') && !catalog.agents.has(node.agent)) {
++      throw new RuleError(400, `unknown agent ${node.agent}`, 'who', i);
++    }
++  });
++  body.what.forEach((node: RuleWhat, i) => {
++    if (node.kind === 'call' && body.what.findIndex((n) => n.kind === 'call') !== i) {
++      throw new RuleError(400, 'call can be listed once only', 'what', i);
++    }
++    if (node.kind === 'profile' && !catalog.profiles.has(node.profile)) {
++      throw new RuleError(400, `unknown profile ${node.profile}`, 'what', i);
++    }
++    if (node.kind === 'tool' && !catalog.tools.has(node.tool)) {
++      throw new RuleError(400, `unknown tool ${node.tool}`, 'what', i);
++    }
++    if (
++      node.kind === 'everything' &&
++      body.effect === 'allow' &&
++      body.duration_ms > MAX_FREE_PASS_MS
++    ) {
++      throw new RuleError(400, 'allowing everything is limited to 7 days', 'duration_ms');
++    }
++  });
++  return {
++    effect: body.effect,
++    who: body.who,
++    what: body.what,
++    durationMs: body.duration_ms,
++    ...(body.label ? { label: body.label } : {}),
++    ...(body.replaces ? { replaces: body.replaces } : {}),
++    ...(body.request ? { request: body.request } : {}),
++  };
++}
++
++export function registerRuleRoutes(
++  app: FastifyInstance,
++  getEngine: () => HitlEngine,
++  getCatalog: () => RuleCatalog
++): void {
++  app.post('/hitl/rules', async (request, reply) => {
++    try {
++      const outcome = getEngine().applyRule(parseRuleInput(request.body, getCatalog()));
++      return {
++        ok: true,
++        rule: serializeGrant(outcome.rule),
++        approved: outcome.approved,
++        denied: outcome.denied,
++      };
++    } catch (err) {
++      if (!(err instanceof RuleError)) throw err;
++      reply.code(err.status);
++      return {
++        error: err.message,
++        ...(err.field ? { field: err.field } : {}),
++        ...(err.index !== undefined ? { index: err.index } : {}),
++      };
++    }
++  });
++}
+diff --git a/src/hitl/rules.ts b/src/hitl/rules.ts
+new file mode 100644
+index 0000000..4a2980f
+--- /dev/null
++++ b/src/hitl/rules.ts
+@@ -0,0 +1,137 @@
++import type { ApprovalSubject } from './grants.js';
++
++/**
++ * Warden-Patch: a rule is one grant over lists of nodes ("who" x "what"). A node covers everything
++ * below it, now and later; siblings are never included implicitly.
++ */
++export type WhoNode =
++  | { kind: 'everyone' }
++  /** Agents whose config lists this group. Never derived from the agent's name. */
++  | { kind: 'group'; group: string }
++  | { kind: 'agent'; agent: string }
++  /** One session of one agent (the gateway's own session id, see `sessionId` in /hitl/pending). */
++  | { kind: 'session'; agent: string; session: string };
++
++export type WhatNode =
++  | { kind: 'everything' }
++  | { kind: 'profile'; profile: string }
++  | { kind: 'tool'; tool: string }
++  | CallNode;
++
++/**
++ * One exact call: this tool with these arguments. `args` is what the operator was shown (redacted)
++ * and only for display; matching uses the fingerprint alone.
++ */
++export interface CallNode {
++  kind: 'call';
++  tool: string;
++  fingerprint: string;
++  args?: Record<string, unknown>;
++  /** The arguments are too large to keep with the rule. */
++  args_omitted?: true;
++}
++
++const MAX_CALL_ARGS_CHARS = 8192;
++
++export function callNode(
++  tool: string,
++  fingerprint: string,
++  args: Record<string, unknown>
++): CallNode {
++  const fits = JSON.stringify(args).length <= MAX_CALL_ARGS_CHARS;
++  return { kind: 'call', tool, fingerprint, ...(fits ? { args } : { args_omitted: true }) };
++}
++
++export function isExactCall(node: WhatNode, subject: ApprovalSubject): boolean {
++  return (
++    node.kind === 'call' && node.tool === subject.tool && node.fingerprint === subject.fingerprint
++  );
++}
++
++/** Stored as `agent_id` of a rule, whose agents are in `who`. Older builds match no agent with it. */
++export const RULE_AGENT_ID = '*';
++
++export interface RuleResolvers {
++  profileCovers?: (profile: string, tool: string) => boolean;
++  groupCovers?: (group: string, agentId: string) => boolean;
++}
++
++/** Whether a who-node can apply to an agent at all (a session node: in that session only). */
++export function whoIncludesAgent(node: WhoNode, agentId: string, r: RuleResolvers): boolean {
++  switch (node.kind) {
++    case 'everyone':
++      return true;
++    case 'group':
++      return r.groupCovers?.(node.group, agentId) ?? false;
++    case 'agent':
++    case 'session':
++      return node.agent === agentId;
++    default:
++      return false;
++  }
++}
++
++export function whoCovers(node: WhoNode, subject: ApprovalSubject, r: RuleResolvers): boolean {
++  if (!whoIncludesAgent(node, subject.agentId, r)) return false;
++  return node.kind !== 'session' || node.session === subject.sessionId;
++}
++
++export function whatCovers(node: WhatNode, subject: ApprovalSubject, r: RuleResolvers): boolean {
++  if (node.kind === 'call') return isExactCall(node, subject);
++  if (node.kind === 'tool') return node.tool === subject.tool;
++  // Event subscriptions are only ever covered by their exact name (see GrantStore.covers).
++  if (subject.tool.startsWith('event:')) return false;
++  if (node.kind === 'everything') return true;
++  return node.kind === 'profile' && (r.profileCovers?.(node.profile, subject.tool) ?? false);
++}
++
++const LABEL_NODES = 3;
++
++/**
++ * Names only what is covered: agents see labels, and other agents (or the arguments of their calls)
++ * are none of their business.
++ */
++export function describeWhat(nodes: WhatNode[]): string {
++  const names = nodes.map((n) =>
++    n.kind === 'everything'
++      ? 'everything'
++      : n.kind === 'profile'
++        ? n.profile
++        : n.kind === 'call'
++          ? `one ${n.tool} call`
++          : n.tool
++  );
++  const more = names.length - LABEL_NODES;
++  return names.slice(0, LABEL_NODES).join(', ') + (more > 0 ? ` and ${more} more` : '');
++}
++
++/**
++ * What a client may ask for. It never names a fingerprint itself: `call` stands for the call of
++ * `request`, or else for the ones the rule in `replaces` already covers.
++ */
++export type RuleWhat = Exclude<WhatNode, CallNode> | { kind: 'call' };
++
++export interface RuleInput {
++  effect: 'allow' | 'deny';
++  who: WhoNode[];
++  what: RuleWhat[];
++  durationMs: number;
++  /** The operator UI's own mark, returned unchanged by GET /hitl/grants. */
++  label?: string;
++  /** Revoke this grant in the same transaction. */
++  replaces?: string;
++  /** Decide this pending request with the rule, even if a security check escalated it. */
++  request?: string;
++}
++
++/** A refused rule. Nothing has been changed when this is thrown. */
++export class RuleError extends Error {
++  constructor(
++    readonly status: 400 | 404 | 409,
++    message: string,
++    readonly field?: string,
++    readonly index?: number
++  ) {
++    super(message);
++  }
++}
+diff --git a/src/hitl/runtime.ts b/src/hitl/runtime.ts
+index db8d2f4..244c63e 100644
+--- a/src/hitl/runtime.ts
++++ b/src/hitl/runtime.ts
+@@ -28,6 +28,7 @@ export function profilesForTool(config: Config, tool: string): string[] {
+ export function createGrantStore(auditLogger: AuditLogger, getConfig: () => Config): GrantStore {
+   return new GrantStore(auditLogger, {
+     profileCovers: (profile, tool) => profileCoversTool(getConfig(), profile, tool),
++    groupCovers: (group, agentId) => getConfig().agents[agentId]?.groups?.includes(group) ?? false,
+   });
+ }
+ 
+diff --git a/src/middleware/core/hitl-gate.ts b/src/middleware/core/hitl-gate.ts
+index 0d896cc..70eb4ae 100644
+--- a/src/middleware/core/hitl-gate.ts
++++ b/src/middleware/core/hitl-gate.ts
+@@ -3,12 +3,7 @@ import type { AirlockCallContext } from '../../airlock/context.js';
+ import type { SandboxDisplayInfo } from '../../sandbox/index.js';
+ import type { Middleware, ToolCallContext, ToolCallResponse } from '../types.js';
+ import { serializeAuditArgs } from '../audit-args.js';
+-import {
+-  fingerprintCall,
+-  narrowerThan,
+-  type ApprovalSubject,
+-  type Grant,
+-} from '../../hitl/grants.js';
++import { fingerprintCall, type ApprovalSubject, type Grant } from '../../hitl/grants.js';
+ import {
+   fingerprintCallWithUploads,
+   type UploadFingerprintBinding,
+@@ -113,28 +108,29 @@ function startProgressKeepalive(ctx: ToolCallContext): () => void {
+ 
+ export function hitlGateMiddleware(): Middleware {
+   return async (ctx, next) => {
+-    if (!ctx.meta.needsApproval && !ctx.meta.policyAsk) return next();
++    const asks = Boolean(ctx.meta.needsApproval || ctx.meta.policyAsk);
++    // Warden-Patch: a block also stops tools the config allows without asking.
++    if (!asks && !ctx.deps.hitlEngine?.hasBlocks?.()) return next();
+ 
+     const { hitlEngine, hitlBatcher, auditLogger } = ctx.deps;
+     const sandboxInfo = ctx.meta.sandbox_info as SandboxDisplayInfo | undefined;
+     const airlockContext = ctx.meta.airlockContext as AirlockCallContext | undefined;
+     const subject = approvalSubjectFor(ctx);
+ 
+-    // Warden-Patch: a block wins unless an allow grant is strictly narrower (ties go to the block).
++    // Warden-Patch: a block always wins, also over a narrower allow.
+     const block = hitlEngine.findDenyGrant?.(subject);
+     if (block) {
+-      const allow = hitlEngine.findGrant?.(subject);
+-      if (!allow || !narrowerThan(allow, block)) {
+-        auditLogger.log({
+-          agent_id: ctx.agentId,
+-          request_id: ctx.callId,
+-          tool: ctx.toolName,
+-          args: serializeAuditArgs(ctx.args, ctx.meta),
+-          result: 'hitl_denied',
+-        });
+-        return errorResponse(blockMessage(block));
+-      }
++      auditLogger.log({
++        agent_id: ctx.agentId,
++        request_id: ctx.callId,
++        tool: ctx.toolName,
++        args: serializeAuditArgs(ctx.args, ctx.meta),
++        result: 'hitl_denied',
++        hitl_code: `rule:${block.id}`,
++      });
++      return errorResponse(blockMessage(block));
+     }
++    if (!asks) return next();
+ 
+     const grant = hitlEngine.consumeGrant(subject);
+     if (grant) {
+@@ -145,6 +141,7 @@ export function hitlGateMiddleware(): Middleware {
+         tool: ctx.toolName,
+         args: serializeAuditArgs(ctx.args, ctx.meta),
+         result: 'hitl_granted',
++        hitl_code: `rule:${grant.id}`,
+       });
+       return next();
+     }
+@@ -185,17 +182,20 @@ export function hitlGateMiddleware(): Middleware {
+     const notification = hitlEngine.buildNotification(ticket.id);
+     if (notification) hitlBatcher.add(notification);
+ 
++    // Warden-Patch: in both modes, and with the ticket id instead of the approval code, so an
++    // approval UI can match its decisions to calls exactly.
++    auditLogger.log({
++      agent_id: ctx.agentId,
++      request_id: ctx.callId,
++      tool: ctx.toolName,
++      args: serializeAuditArgs(ctx.args, ctx.meta),
++      result: 'hitl_pending',
++      hitl_code: ticket.id,
++    });
++
+     if (mode === 'async') {
+       // The approval outlives this call: on approval the engine leaves a single-use grant that the
+       // agent's retry consumes, so neither a client timeout nor a reconnect loses the decision.
+-      auditLogger.log({
+-        agent_id: ctx.agentId,
+-        request_id: ctx.callId,
+-        tool: ctx.toolName,
+-        args: serializeAuditArgs(ctx.args, ctx.meta),
+-        result: 'hitl_pending',
+-        hitl_code: ticket.code,
+-      });
+       return pendingResponse(ctx.toolName, ticket);
+     }
+ 
+@@ -238,6 +238,7 @@ export function hitlGateMiddleware(): Middleware {
+         tool: ctx.toolName,
+         args: serializeAuditArgs(ctx.args, ctx.meta),
+         result: 'hitl_disconnected',
++        hitl_code: ticket.id,
+       });
+       throw new ProtocolError(
+         ProtocolErrorCode.InvalidRequest,
+@@ -252,6 +253,7 @@ export function hitlGateMiddleware(): Middleware {
+         tool: ctx.toolName,
+         args: serializeAuditArgs(ctx.args, ctx.meta),
+         result: 'hitl_denied',
++        hitl_code: ticket.id,
+       });
+       // Warden-Patch: if the operator left a block with the denial, say how long it holds.
+       const block = hitlEngine.findDenyGrant?.(subject);
+@@ -264,6 +266,7 @@ export function hitlGateMiddleware(): Middleware {
+         tool: ctx.toolName,
+         args: serializeAuditArgs(ctx.args, ctx.meta),
+         result: 'hitl_timeout',
++        hitl_code: ticket.id,
+       });
+       return errorResponse('Approval timed out. Re-request when operator is available.');
+     }
+diff --git a/test/warden-deny-grant.test.ts b/test/warden-deny-grant.test.ts
+index 24b9b33..5a283bb 100644
+--- a/test/warden-deny-grant.test.ts
++++ b/test/warden-deny-grant.test.ts
+@@ -72,7 +72,6 @@ describe('Warden: blocks (deny grants)', () => {
+     expect(out?.grant.effect).toBe('deny');
+     expect(e.findDenyGrant(s)?.id).toBe(out?.grant.id);
+     // A block is never an allow.
+-    expect(e.findGrant(s)).toBeUndefined();
+     expect(e.consumeGrant(s)).toBeUndefined();
+     expect(e.findDenyGrant(subject({ tool: 'tv/uninstall' }))).toBeUndefined();
+   });
+@@ -96,20 +95,34 @@ describe('Warden: blocks (deny grants)', () => {
+ 
+   it('covers escalated calls, which allows never widen to', () => {
+     const e = engine();
+-    e.createOperatorGrant({ agentId: 'agent-a', scope: { kind: 'provider', provider: 'tv' }, effect: 'deny' });
++    e.createOperatorGrant({
++      agentId: 'agent-a',
++      scope: { kind: 'provider', provider: 'tv' },
++      effect: 'deny',
++    });
+     expect(e.findDenyGrant(subject({ escalated: true }))).toBeDefined();
+   });
+ 
+   it('refuses a use limit on a block', () => {
+     const e = engine();
+     expect(() =>
+-      e.createOperatorGrant({ agentId: 'agent-a', scope: { kind: 'tool', tool: 'tv/install' }, effect: 'deny', maxUses: 2 })
++      e.createOperatorGrant({
++        agentId: 'agent-a',
++        scope: { kind: 'tool', tool: 'tv/install' },
++        effect: 'deny',
++        maxUses: 2,
++      })
+     ).toThrow(GrantSpecError);
+   });
+ 
+   it('gate: a block answers at once, without asking', async () => {
+     const e = engine();
+-    e.createOperatorGrant({ agentId: 'agent-a', scope: { kind: 'tool', tool: 'tv/install' }, durationMs: 15 * 60_000, effect: 'deny' });
++    e.createOperatorGrant({
++      agentId: 'agent-a',
++      scope: { kind: 'tool', tool: 'tv/install' },
++      durationMs: 15 * 60_000,
++      effect: 'deny',
++    });
+     const next = vi.fn();
+     const res = await hitlGateMiddleware()(ctx(e), next);
+     expect(res.text).toMatch(/^Blocked by the operator until /);
+@@ -132,20 +145,29 @@ describe('Warden: blocks (deny grants)', () => {
+   it('gate: a block wins a tie with an allow of the same reach', async () => {
+     const e = engine();
+     e.createOperatorGrant({ agentId: 'agent-a', scope: { kind: 'tool', tool: 'tv/install' } });
+-    e.createOperatorGrant({ agentId: 'agent-a', scope: { kind: 'tool', tool: 'tv/install' }, effect: 'deny' });
++    e.createOperatorGrant({
++      agentId: 'agent-a',
++      scope: { kind: 'tool', tool: 'tv/install' },
++      effect: 'deny',
++    });
+     const next = vi.fn();
+     const res = await hitlGateMiddleware()(ctx(e), next);
+     expect(res.text).toMatch(/^Blocked/);
+     expect(next).not.toHaveBeenCalled();
+   });
+ 
+-  it('gate: a strictly narrower allow beats a broad block', async () => {
++  it('gate: a broad block beats a narrower allow', async () => {
+     const e = engine();
+-    e.createOperatorGrant({ agentId: 'agent-a', scope: { kind: 'provider', provider: 'tv' }, effect: 'deny' });
++    e.createOperatorGrant({
++      agentId: 'agent-a',
++      scope: { kind: 'provider', provider: 'tv' },
++      effect: 'deny',
++    });
+     e.createOperatorGrant({ agentId: 'agent-a', scope: { kind: 'tool', tool: 'tv/install' } });
+-    const ok = { result: { content: [] }, text: 'ok' };
+-    const next = vi.fn().mockResolvedValue(ok);
+-    await expect(hitlGateMiddleware()(ctx(e), next)).resolves.toBe(ok);
++    const next = vi.fn();
++    const res = await hitlGateMiddleware()(ctx(e), next);
++    expect(res.text).toMatch(/^Blocked/);
++    expect(next).not.toHaveBeenCalled();
+   });
+ 
+   it('keeps the effect across a restart', () => {
+diff --git a/test/warden-policy-view.test.ts b/test/warden-policy-view.test.ts
+index f842f07..726deb3 100644
+--- a/test/warden-policy-view.test.ts
++++ b/test/warden-policy-view.test.ts
+@@ -18,7 +18,11 @@ const config = {
+       allow: ['tv/control:key'],
+       tool_overrides: overrides,
+     }),
+-    'agent-a': list({ ask: ['tv/elevated:install'], tool_overrides: overrides }),
++    'agent-a': list({
++      ask: ['tv/elevated:install'],
++      tool_overrides: overrides,
++      groups: ['agent-a'],
++    }),
+   },
+   profiles: {
+     tools: list({ deny: ['up/*'], tool_overrides: overrides }),
+@@ -37,6 +41,7 @@ describe('Warden: policy view', () => {
+   it('lists aliases, originals, availability and namespaces', () => {
+     const v = view();
+     expect(v.agents).toEqual(['agent-a', 'mac']);
++    expect(v.groups).toEqual({ 'agent-a': ['agent-a'] });
+     expect(v.tools.map((t) => [t.name, t.original, t.available, t.profiles])).toEqual([
+       ['tv/control:key', 'up/key', true, ['ns:tv']],
+       ['tv/elevated:install', 'up/install', true, ['ns:tv', 'ns:tv/elevated']],
+@@ -46,9 +51,26 @@ describe('Warden: policy view', () => {
+ 
+   it('gives the configured rule per agent', () => {
+     expect(view().tools.map((t) => t.agents)).toEqual([
+-      { 'agent-a': { base: 'deny' }, mac: { base: 'allow' } },
++      { 'agent-a': { base: 'none' }, mac: { base: 'allow' } },
+       { 'agent-a': { base: 'ask' }, mac: { base: 'ask' } },
+-      { 'agent-a': { base: 'deny' }, mac: { base: 'ask' } },
++      { 'agent-a': { base: 'none' }, mac: { base: 'ask' } },
++    ]);
++  });
++
++  it('tells a ban on a tool the agent would have from no access at all', () => {
++    const rules = (o: Record<string, unknown>) =>
++      buildPolicyView({
++        config,
++        allowlist: new AllowlistEngine({ mac: list(o) } as unknown as Record<string, AgentConfig>),
++        registry: { getAllTools: () => [] } as never,
++      }).tools.map((t) => t.agents.mac.base);
++    // Order: control:key, elevated:install, elevated:logs
++    expect(rules({ allow: ['tv/*'], deny: ['tv/elevated:install'] })).toEqual([
++      'allow',
++      'deny',
++      'allow',
+     ]);
++    // A ban on something the agent does not have anyway is still no access.
++    expect(rules({ deny: ['tv/*'] })).toEqual(['none', 'none', 'none']);
+   });
+ });
+diff --git a/test/warden-rules.test.ts b/test/warden-rules.test.ts
+new file mode 100644
+index 0000000..c403d9e
+--- /dev/null
++++ b/test/warden-rules.test.ts
+@@ -0,0 +1,613 @@
++import Fastify from 'fastify';
++import { mkdtempSync, rmSync } from 'fs';
++import { tmpdir } from 'os';
++import { join } from 'path';
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++import { AuditDb } from '../src/audit/db.js';
++import type { Config } from '../src/config/loader.js';
++import { AgentConfig } from '../src/config/schema.js';
++import { HitlEngine } from '../src/hitl/engine.js';
++import { registerGrantRoutes } from '../src/hitl/grant-api.js';
++import { GrantStore, fingerprintCall, type ApprovalSubject } from '../src/hitl/grants.js';
++import { registerRuleRoutes, ruleCatalog } from '../src/hitl/rule-api.js';
++import { createGrantStore } from '../src/hitl/runtime.js';
++import { hitlGateMiddleware } from '../src/middleware/core/hitl-gate.js';
++import type { ToolCallContext } from '../src/middleware/types.js';
++
++// Warden-Patch: rules = one grant over lists of agents and namespaces; a block always wins.
++const MIN = 60_000;
++const DAY = 24 * 60 * MIN;
++const list = (o: Record<string, unknown>) => ({ allow: [], ask: [], deny: [], ...o });
++const names = ['mail/read:get', 'mail/write:send', 'mail/elevated:delete', 'tv/read:logs'];
++const overrides = Object.fromEntries(names.map((n) => [n, { alias_of: `up/${n}` }]));
++
++let config: Config;
++let dir: string;
++let db: AuditDb;
++let engine: HitlEngine;
++
++function openEngine(): HitlEngine {
++  const audit = Object.assign(Object.create(db) as AuditDb, {
++    log: vi.fn(),
++    insertHitl: vi.fn(),
++    updateHitlStatus: vi.fn(),
++    getPendingHitl: () => [],
++  }) as unknown as import('../src/audit/logger.js').AuditLogger;
++  const provider = {
++    init: vi.fn(),
++    notify: vi.fn().mockResolvedValue(undefined),
++    updateApprovalStatus: vi.fn().mockResolvedValue(undefined),
++    stop: vi.fn(),
++  };
++  const e = new HitlEngine(audit, provider as never, 0, {
++    grants: createGrantStore(audit, () => config),
++    maxGrantDurationMs: 3650 * DAY,
++  });
++  e.grants.load();
++  return e;
++}
++
++beforeEach(() => {
++  config = {
++    agents: {
++      'agent-a': list({ groups: ['agent-a'], tool_overrides: overrides }),
++      'agent-a-bank': list({ groups: ['agent-a'] }),
++      'agent-a-other': list({}),
++      mac: list({}),
++    },
++    profiles: {
++      'ns:mail': list({ ask: ['mail/*'] }),
++      'ns:mail/read': list({ ask: ['mail/read:*'] }),
++      'ns:mail/write': list({ ask: ['mail/write:*'] }),
++    },
++  } as unknown as Config;
++  dir = mkdtempSync(join(tmpdir(), 'rules-'));
++  db = new AuditDb(join(dir, 'audit.db'));
++  engine = openEngine();
++});
++afterEach(() => {
++  db.close();
++  rmSync(dir, { recursive: true, force: true });
++});
++
++const subject = (agentId: string, tool: string, o: Partial<ApprovalSubject> = {}) => ({
++  agentId,
++  tool,
++  fingerprint: fingerprintCall(tool, {}),
++  provider: tool.split('/')[0],
++  tier: 'destructive' as const,
++  escalated: false,
++  ...o,
++});
++const ask = (s: ApprovalSubject) =>
++  engine.create({ agentId: s.agentId, tool: s.tool, args: {}, kind: 'call', subject: s });
++
++async function api() {
++  const app = Fastify();
++  registerGrantRoutes(app, engine, '/hitl');
++  registerRuleRoutes(
++    app,
++    () => engine,
++    () => ruleCatalog(config, [])
++  );
++  await app.ready();
++  return async (body: Record<string, unknown>) => {
++    const res = await app.inject({ method: 'POST', url: '/hitl/rules', payload: body });
++    return { status: res.statusCode, body: res.json() as Record<string, any> };
++  };
++}
++const rule = (o: Record<string, unknown> = {}) => ({
++  effect: 'allow',
++  who: [{ kind: 'agent', agent: 'mac' }],
++  what: [{ kind: 'profile', profile: 'ns:mail/read' }],
++  duration_ms: 15 * MIN,
++  ...o,
++});
++
++function gateCtx(agentId: string, tool: string, meta: Record<string, unknown> = {}) {
++  const log = vi.fn();
++  const ctx = {
++    callId: 'call',
++    agentId,
++    agentConfig: list({}),
++    toolName: tool,
++    args: {},
++    meta: { policyAsk: true, ...meta },
++    deps: {
++      registry: { toolTier: () => 'destructive' },
++      hitlEngine: engine,
++      hitlBatcher: { add: vi.fn(), remove: vi.fn() },
++      auditLogger: { log },
++    },
++    startedAt: Date.now(),
++  } as unknown as ToolCallContext;
++  return { ctx, log };
++}
++
++describe('Warden: what a rule covers', () => {
++  it('covers every listed agent and namespace, and no sibling', async () => {
++    const post = await api();
++    const res = await post(
++      rule({
++        who: [
++          { kind: 'agent', agent: 'mac' },
++          { kind: 'agent', agent: 'agent-a' },
++        ],
++        what: [
++          { kind: 'profile', profile: 'ns:mail/read' },
++          { kind: 'tool', tool: 'tv/read:logs' },
++        ],
++      })
++    );
++    expect(res.status).toBe(200);
++    const ok = (a: string, t: string) => engine.consumeGrant(subject(a, t)) !== undefined;
++    expect(ok('mac', 'mail/read:get')).toBe(true);
++    expect(ok('agent-a', 'tv/read:logs')).toBe(true);
++    expect(ok('mac', 'mail/write:send')).toBe(false);
++    expect(ok('agent-a-bank', 'mail/read:get')).toBe(false);
++    expect(engine.listGrants()).toHaveLength(1);
++    expect(engine.listGrants('agent-a')).toHaveLength(1);
++    expect(engine.listGrants('agent-a-bank')).toHaveLength(0);
++  });
++
++  it('a group is what the config says, never a name prefix, and follows the config', async () => {
++    const post = await api();
++    await post(rule({ who: [{ kind: 'group', group: 'agent-a' }] }));
++    const ok = (a: string) => engine.consumeGrant(subject(a, 'mail/read:get')) !== undefined;
++    expect([ok('agent-a'), ok('agent-a-bank'), ok('agent-a-other'), ok('mac')]).toEqual([
++      true,
++      true,
++      false,
++      false,
++    ]);
++    config.agents['agent-a-new'] = list({ groups: ['agent-a'] }) as never;
++    delete (config.agents['agent-a-bank'] as { groups?: string[] }).groups;
++    expect([ok('agent-a-new'), ok('agent-a-bank')]).toEqual([true, false]);
++  });
++
++  it('everyone and everything include what is added later, but never event subscriptions', async () => {
++    const post = await api();
++    await post(rule({ who: [{ kind: 'everyone' }], what: [{ kind: 'everything' }] }));
++    expect(engine.consumeGrant(subject('later', 'later/read:x'))).toBeDefined();
++    expect(engine.consumeGrant(subject('mac', 'event:mail/new'))).toBeUndefined();
++  });
++
++  it('combines one session with a list of clients', async () => {
++    const post = await api();
++    const t = ask(subject('mac', 'mail/write:send', { sessionId: 's1' }));
++    expect(engine.getPending()[0].sessionId).toBe('s1');
++    const res = await post(
++      rule({
++        who: [
++          { kind: 'session', agent: 'mac', session: 's1' },
++          { kind: 'agent', agent: 'agent-a' },
++        ],
++      })
++    );
++    expect(res.status).toBe(200);
++    const ok = (a: string, sessionId?: string) =>
++      engine.consumeGrant(subject(a, 'mail/read:get', sessionId ? { sessionId } : {})) !==
++      undefined;
++    expect(ok('mac', 's1')).toBe(true);
++    expect(ok('mac', 's2')).toBe(false);
++    expect(ok('mac')).toBe(false);
++    expect(ok('agent-a', 's9')).toBe(true);
++    // The same session id claimed by another agent is another session.
++    expect(ok('agent-a-other', 's1')).toBe(false);
++    engine.cancel(t.id);
++    // Still known from the rule itself, so it can be edited after the request is gone.
++    const again = await post(
++      rule({ who: [{ kind: 'session', agent: 'mac', session: 's1' }], replaces: res.body.rule.id })
++    );
++    expect(again.status).toBe(200);
++  });
++
++  it('a broad allow does not cover an escalated call, a block does', async () => {
++    const post = await api();
++    const bad = subject('mac', 'mail/read:get', { escalated: true });
++    const open = ask(bad);
++    const res = await post(rule({ what: [{ kind: 'everything' }] }));
++    expect(res.body.approved).toEqual([]);
++    expect(engine.consumeGrant(bad)).toBeUndefined();
++    const block = await post(rule({ effect: 'deny' }));
++    expect(block.body.denied).toEqual([open.id]);
++    expect(await open.result).toBe('denied');
++  });
++
++  it('expired rules do nothing, for both directions', () => {
++    let now = Date.now();
++    const store = new GrantStore(undefined, { now: () => now });
++    const make = (effect?: 'deny') =>
++      store.create({
++        agentId: '*',
++        who: [{ kind: 'everyone' }],
++        scope: { kind: 'any', any: [{ kind: 'everything' }] },
++        source: 'operator',
++        expiresAt: new Date(now + MIN).toISOString(),
++        ...(effect ? { effect } : {}),
++      });
++    make();
++    make('deny');
++    const s = subject('mac', 'mail/read:get');
++    expect([store.find(s), store.findDeny(s)].every(Boolean)).toBe(true);
++    expect(store.hasBlocks()).toBe(true);
++    now += MIN;
++    expect(store.hasBlocks()).toBe(false);
++    expect([store.find(s), store.findDeny(s)]).toEqual([undefined, undefined]);
++    expect(store.list()).toEqual([]);
++  });
++});
++
++describe('Warden: a block always wins', () => {
++  it('over every narrower or newer allow, and the log names the rule', async () => {
++    const post = await api();
++    const block = await post(
++      rule({ effect: 'deny', who: [{ kind: 'everyone' }], what: [{ kind: 'everything' }] })
++    );
++    await post(rule({ what: [{ kind: 'tool', tool: 'mail/read:get' }] }));
++    engine.grants.create({
++      agentId: 'mac',
++      scope: {
++        kind: 'call',
++        tool: 'mail/read:get',
++        fingerprint: fingerprintCall('mail/read:get', {}),
++      },
++      source: 'plan',
++    });
++    const { ctx, log } = gateCtx('mac', 'mail/read:get');
++    const next = vi.fn();
++    expect((await hitlGateMiddleware()(ctx, next)).text).toMatch(/^Blocked/);
++    expect(next).not.toHaveBeenCalled();
++    expect(log).toHaveBeenCalledWith(
++      expect.objectContaining({
++        result: 'hitl_denied',
++        hitl_code: `rule:${block.body.rule.id}`,
++      })
++    );
++  });
++
++  it('also for tools the config allows without asking', async () => {
++    const post = await api();
++    const next = vi.fn().mockResolvedValue({ text: 'ok' });
++    const call = () =>
++      hitlGateMiddleware()(gateCtx('mac', 'mail/read:get', { policyAsk: false }).ctx, next);
++    expect((await call()).text).toBe('ok');
++    const block = await post(rule({ effect: 'deny' }));
++    expect((await call()).text).toMatch(/^Blocked/);
++    engine.revokeGrant(block.body.rule.id);
++    expect((await call()).text).toBe('ok');
++    expect(next).toHaveBeenCalledTimes(2);
++  });
++
++  it('with overlapping blocks the agent is told the latest end', async () => {
++    const post = await api();
++    const long = await post(rule({ effect: 'deny', duration_ms: 60 * MIN }));
++    await post(rule({ effect: 'deny', what: [{ kind: 'tool', tool: 'mail/read:get' }] }));
++    const { ctx } = gateCtx('mac', 'mail/read:get');
++    const res = await hitlGateMiddleware()(ctx, vi.fn());
++    expect(res.text).toContain(long.body.rule.expiresAt);
++  });
++
++  it('logs the ticket id while waiting and when denied, the rule when granted', async () => {
++    const { ctx, log } = gateCtx('mac', 'mail/read:get');
++    const running = hitlGateMiddleware()(ctx, vi.fn());
++    const [{ id }] = engine.getPending();
++    expect(log).toHaveBeenCalledWith(
++      expect.objectContaining({ result: 'hitl_pending', hitl_code: id, request_id: 'call' })
++    );
++    engine.deny(id);
++    await running;
++    expect(log).toHaveBeenLastCalledWith(
++      expect.objectContaining({ result: 'hitl_denied', hitl_code: id })
++    );
++    const post = await api();
++    const allow = await post(rule());
++    const second = gateCtx('mac', 'mail/read:get');
++    await hitlGateMiddleware()(second.ctx, vi.fn());
++    expect(second.log).toHaveBeenCalledWith(
++      expect.objectContaining({ result: 'hitl_granted', hitl_code: `rule:${allow.body.rule.id}` })
++    );
++  });
++});
++
++describe('Warden: POST /hitl/rules', () => {
++  it('refuses unknown nodes and bad input by position, and changes nothing', async () => {
++    const post = await api();
++    const old = await post(rule());
++    const replaces = old.body.rule.id as string;
++    const mac = { kind: 'agent', agent: 'mac' };
++    const cases: [Record<string, unknown>, string | undefined, number | undefined][] = [
++      [{ who: [mac, { kind: 'agent', agent: 'unknown' }] }, 'who', 1],
++      [{ who: [{ kind: 'group', group: 'agent-a-other' }] }, 'who', 0],
++      [{ who: [{ kind: 'session', agent: 'mac', session: 'invented' }] }, 'who', 0],
++      [{ who: [{ kind: 'all' }] }, 'who', 0],
++      [{ who: [{ ...mac, session: 's1' }] }, 'who', 0],
++      [{ who: [] }, 'who', undefined],
++      [{ what: [] }, 'what', undefined],
++      [{ what: [{ kind: 'profile', profile: 'ns:unknown' }] }, 'what', 0],
++      [{ what: [{ kind: 'tool', tool: 'mail/*' }] }, 'what', 0],
++      [{ duration_ms: undefined }, 'duration_ms', undefined],
++      [{ duration_ms: 0 }, 'duration_ms', undefined],
++      [{ duration_ms: 3651 * DAY }, 'duration_ms', undefined],
++      [{ what: [{ kind: 'everything' }], duration_ms: 8 * DAY }, 'duration_ms', undefined],
++      [{ effect: 'maybe' }, 'effect', undefined],
++      [{ max_uses: 1 }, undefined, undefined],
++      [{ label: 'x'.repeat(65) }, 'label', undefined],
++    ];
++    for (const [change, field, index] of cases) {
++      const res = await post(rule({ replaces, ...change }));
++      expect([change, res.status, res.body.field, res.body.index]).toEqual([
++        change,
++        400,
++        field,
++        index,
++      ]);
++    }
++    expect(engine.listGrants().map((g) => g.id)).toEqual([replaces]);
++    expect(db.getActiveGrants().map((g) => g.id)).toEqual([replaces]);
++    const forever = rule({
++      effect: 'deny',
++      what: [{ kind: 'everything' }],
++      duration_ms: 3650 * DAY,
++    });
++    expect((await post(forever)).status).toBe(200);
++  });
++
++  it('returns the rule as GET /hitl/grants lists it, with the label it was given', async () => {
++    const post = await api();
++    const res = await post(rule({ label: 'w-8f3a' }));
++    expect(res.body.rule.label).toBe('w-8f3a');
++    const app = Fastify();
++    registerGrantRoutes(app, engine, '/hitl');
++    const listed = await app.inject({ method: 'GET', url: '/hitl/grants' });
++    expect(listed.json()).toEqual({ grants: [res.body.rule] });
++    engine = openEngine();
++    expect(engine.listGrants()[0].label).toBe('w-8f3a');
++  });
++
++  it('replaces in one step, in memory and on disk; a second edit of the same rule gets 409', async () => {
++    const post = await api();
++    const old = await post(rule());
++    const edit = rule({ effect: 'deny', replaces: old.body.rule.id });
++    const results = await Promise.all([post(edit), post(edit)]);
++    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
++    const id = results.find((r) => r.status === 200)!.body.rule.id;
++    expect(engine.listGrants().map((g) => g.id)).toEqual([id]);
++    expect(db.getActiveGrants().map((g) => g.id)).toEqual([id]);
++  });
++
++  it('keeps the old rule when writing the new one fails', async () => {
++    const post = await api();
++    const old = await post(rule());
++    const real = engine.grants.build.bind(engine.grants);
++    // A duplicate primary key makes the INSERT fail after the UPDATE.
++    vi.spyOn(engine.grants, 'build').mockImplementation((g) => ({
++      ...real(g),
++      id: old.body.rule.id,
++    }));
++    expect((await post(rule({ replaces: old.body.rule.id }))).status).toBe(500);
++    expect(engine.listGrants()).toHaveLength(1);
++    expect(db.getActiveGrants().map((g) => g.id)).toEqual([old.body.rule.id]);
++  });
++
++  it('calls during edits see the old or the new rule, never a gap', async () => {
++    const post = await api();
++    let id = (await post(rule({ effect: 'deny' }))).body.rule.id as string;
++    let done = false;
++    const seen = { blocked: 0, other: 0 };
++    const caller = (async () => {
++      while (!done) {
++        const next = vi.fn();
++        const res = await hitlGateMiddleware()(gateCtx('mac', 'mail/read:get').ctx, next);
++        if (res?.text?.startsWith('Blocked') && !next.mock.calls.length) seen.blocked++;
++        else seen.other++;
++        await new Promise((r) => setImmediate(r));
++      }
++    })();
++    for (let i = 0; i < 50; i++) {
++      const wide = i % 2 ? 'ns:mail' : 'ns:mail/read';
++      const res = await post(
++        rule({ effect: 'deny', replaces: id, what: [{ kind: 'profile', profile: wide }] })
++      );
++      expect(res.status).toBe(200);
++      id = res.body.rule.id;
++    }
++    done = true;
++    await caller;
++    expect(seen.other).toBe(0);
++    expect(seen.blocked).toBeGreaterThan(50);
++  });
++
++  it('decides the request it was made from, even an escalated one, and other covered ones', async () => {
++    const post = await api();
++    const first = ask(subject('mac', 'mail/read:get', { escalated: true }));
++    const second = ask(subject('mac', 'mail/read:get'));
++    const other = ask(subject('mac', 'mail/write:send'));
++    const wrong = await post(rule({ request: other.id }));
++    expect([wrong.status, wrong.body.field]).toEqual([400, 'request']);
++    expect(engine.listGrants()).toEqual([]);
++    const res = await post(rule({ request: first.id }));
++    expect(res.body.approved).toEqual([first.id, second.id]);
++    expect(await first.result).toBe('approved');
++    expect(engine.getPending().map((p) => p.id)).toEqual([other.id]);
++    expect((await post(rule({ request: first.id }))).status).toBe(404);
++    expect(engine.listGrants()).toHaveLength(1);
++    const block = await post(
++      rule({ effect: 'deny', request: other.id, what: [{ kind: 'profile', profile: 'ns:mail' }] })
++    );
++    expect(block.body.denied).toEqual([other.id]);
++  });
++
++  it('survives a restart next to old grants, and old grants keep working', async () => {
++    const post = await api();
++    const s = subject('agent-a', 'mail/write:send');
++    const oldAllow = engine.createOperatorGrant({
++      agentId: 'agent-a',
++      scope: { kind: 'tool', tool: 'mail/write:send' },
++    });
++    const res = await post(rule({ effect: 'deny', who: [{ kind: 'group', group: 'agent-a' }] }));
++    const before = engine.listGrants();
++    engine = openEngine();
++    expect(engine.listGrants()).toEqual(before);
++    expect(engine.consumeGrant(s)?.id).toBe(oldAllow.id);
++    expect(engine.findDenyGrant(subject('agent-a-bank', 'mail/read:get'))?.id).toBe(
++      res.body.rule.id
++    );
++    expect(res.body.rule).toMatchObject({
++      who: [{ kind: 'group', group: 'agent-a' }],
++      scope: { kind: 'any', any: [{ kind: 'profile', profile: 'ns:mail/read' }] },
++      effect: 'deny',
++    });
++    expect(res.body.rule).not.toHaveProperty('agentId');
++    // An old grant can be turned into a rule, too.
++    expect((await post(rule({ replaces: oldAllow.id }))).status).toBe(200);
++    expect(engine.consumeGrant(s)).toBeUndefined();
++  });
++});
++
++describe('Warden: a rule for exactly this call', () => {
++  const tool = 'mail/write:send';
++  const args = { to: 'a@example.org', password: 'secret-value' };
++  const exact = (agentId: string, a: Record<string, unknown> = args, o = {}) =>
++    subject(agentId, tool, { fingerprint: fingerprintCall(tool, a), ...o });
++  const open = (s: ApprovalSubject, a: Record<string, unknown> = args) =>
++    engine.create({ agentId: s.agentId, tool: s.tool, args: a, kind: 'call', subject: s });
++  const call = [{ kind: 'call' }];
++  const ok = (s: ApprovalSubject) => engine.consumeGrant(s) !== undefined;
++
++  it('covers the same call of a group or of everyone, and approves the request', async () => {
++    const post = await api();
++    for (const [who, other] of [
++      [{ kind: 'group', group: 'agent-a' }, false],
++      [{ kind: 'everyone' }, true],
++    ] as const) {
++      const first = open(exact('agent-a'));
++      const second = open(exact('agent-a-bank'));
++      const res = await post(rule({ who: [who], what: call, request: first.id }));
++      expect([res.status, res.body.approved]).toEqual([200, [first.id, second.id]]);
++      expect(ok(exact('agent-a-bank'))).toBe(true);
++      expect(ok(exact('mac'))).toBe(other);
++      expect(ok(exact('agent-a', { ...args, to: 'b@example.org' }))).toBe(false);
++      expect(ok(subject('agent-a', 'mail/read:get'))).toBe(false);
++      engine.revokeGrant(res.body.rule.id);
++    }
++  });
++
++  it('holds for an escalated call, but does not widen its neighbours to one', async () => {
++    const post = await api();
++    const s = exact('mac', args, { escalated: true });
++    const what = [...call, { kind: 'profile', profile: 'ns:mail' }];
++    expect((await post(rule({ what, request: open(s).id }))).status).toBe(200);
++    expect(ok(s)).toBe(true);
++    expect(ok(exact('mac', {}, { escalated: true }))).toBe(false);
++    expect(ok(exact('mac', {}))).toBe(true);
++  });
++
++  it('blocks exactly this call', async () => {
++    const post = await api();
++    const t = open(exact('mac'));
++    const res = await post(rule({ effect: 'deny', what: call, request: t.id }));
++    expect(res.body.denied).toEqual([t.id]);
++    expect(engine.findDenyGrant(exact('mac'))).toBeDefined();
++    expect(engine.findDenyGrant(exact('mac', {}))).toBeUndefined();
++  });
++
++  it('lists the redacted arguments, names only the tool in the label, survives a restart', async () => {
++    const redactArgs = vi.fn(() => ({ to: 'a@example.org', password: '[REDACTED]' }));
++    Object.assign((engine as unknown as { auditLogger: object }).auditLogger, { redactArgs });
++    const post = await api();
++    const res = await post(rule({ what: call, request: open(exact('mac')).id }));
++    expect(res.body.rule.scope.any).toEqual([
++      {
++        kind: 'call',
++        tool,
++        fingerprint: fingerprintCall(tool, args),
++        args: { to: 'a@example.org', password: '[REDACTED]' },
++      },
++    ]);
++    expect(res.body.rule.label).toBe('one mail/write:send call for 15m');
++    expect(JSON.stringify(db.getActiveGrants())).not.toContain('secret-value');
++    engine = openEngine();
++    expect(ok(exact('mac'))).toBe(true);
++  });
++
++  it('does not keep very large arguments', async () => {
++    const post = await api();
++    const big = { body: 'x'.repeat(9000) };
++    const res = await post(rule({ what: call, request: open(exact('mac', big), big).id }));
++    expect(res.body.rule.scope.any[0]).toMatchObject({ args_omitted: true });
++    expect(res.body.rule.scope.any[0]).not.toHaveProperty('args');
++    expect(ok(exact('mac', big))).toBe(true);
++  });
++
++  it('an edit keeps the call, from a rule and from an old call grant', async () => {
++    const post = await api();
++    const old = await post(rule({ what: call, request: open(exact('mac')).id }));
++    const res = await post(
++      rule({ what: call, who: [{ kind: 'everyone' }], replaces: old.body.rule.id })
++    );
++    expect(res.body.rule.scope).toEqual(old.body.rule.scope);
++    expect(ok(exact('agent-a-other'))).toBe(true);
++    engine.revokeGrant(res.body.rule.id);
++    const grant = engine.grants.create({
++      agentId: 'mac',
++      scope: { kind: 'call', tool, fingerprint: fingerprintCall(tool, args) },
++      source: 'approval',
++    });
++    await post(rule({ what: call, who: [{ kind: 'everyone' }], replaces: grant.id }));
++    expect(ok(exact('agent-a-other'))).toBe(true);
++  });
++
++  it('a call grant made from a request lists its arguments too, one from a plan does not', async () => {
++    const row = (t: string) => ({
++      tool: t,
++      args: JSON.stringify({ to: 'a@example.org', _airlock: { reason: 'r' } }),
++    });
++    const rows: Record<string, unknown> = { r1: row(tool), r2: row('airlock/request_approval') };
++    const { auditLogger } = engine as unknown as { auditLogger: object };
++    Object.assign(auditLogger, { getHitlById: (id: string) => rows[id] });
++    const make = (approvalId: string) =>
++      engine.grants.create({
++        agentId: 'mac',
++        scope: { kind: 'call', tool, fingerprint: approvalId },
++        source: 'approval',
++        approvalId,
++      });
++    const [fromRequest, fromPlan] = [make('r1'), make('r2')];
++    const app = Fastify();
++    registerGrantRoutes(app, engine, '/hitl');
++    const { grants } = (await app.inject({ method: 'GET', url: '/hitl/grants' })).json();
++    expect(grants[0].scope).toEqual({ ...fromRequest.scope, args: { to: 'a@example.org' } });
++    expect(grants[1].scope).toEqual(fromPlan.scope);
++    const post = await api();
++    const res = await post(rule({ what: call, replaces: fromRequest.id }));
++    expect(res.body.rule.scope.any).toEqual([grants[0].scope]);
++  });
++
++  it('is refused without a call to stand for, and changes nothing', async () => {
++    const post = await api();
++    const plain = (await post(rule())).body.rule.id as string;
++    const id = open(exact('mac')).id;
++    const cases: [Record<string, unknown>, number, string][] = [
++      [{ what: call }, 400, 'what'],
++      [{ what: call, replaces: plain }, 400, 'what'],
++      [{ what: call, replaces: 'gone' }, 409, 'replaces'],
++      [{ what: [...call, ...call], request: id }, 400, 'what'],
++      [{ what: [{ kind: 'call', tool, fingerprint: 'made-up' }], request: id }, 400, 'what'],
++      [{ what: call, request: id, who: [{ kind: 'agent', agent: 'agent-a' }] }, 400, 'request'],
++    ];
++    for (const [change, status, field] of cases) {
++      const res = await post(rule(change));
++      expect([change, res.status, res.body.field]).toEqual([change, status, field]);
++    }
++    expect(engine.listGrants().map((g) => g.id)).toEqual([plain]);
++  });
++});
++
++describe('Warden: groups in the config', () => {
++  it('accepts plain group names only', () => {
++    expect(AgentConfig.parse({ groups: ['agent-a'] }).groups).toEqual(['agent-a']);
++    expect(AgentConfig.parse({}).groups).toBeUndefined();
++    expect(AgentConfig.safeParse({ groups: ['agent-a*'] }).success).toBe(false);
++  });
++});
+-- 
+2.56.1
+

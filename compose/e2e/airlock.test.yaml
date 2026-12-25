@@ -1,0 +1,14 @@
+providers:
+  demo: { type: http, url: "http://demo:8080/mcp" }
+  github: { type: http, url: "http://github:8080/github", request_timeout_ms: 400000 }
+  mail: { type: http, url: "http://mail:8080/mail" }
+  closed: { type: http, url: "http://mail:8080/mail" }
+tool_groups:
+  demo: { match: "demo/*", levels: { read: { tools: [echo] }, elevated: { tools: [ask_echo] } } }
+  # create_branch is in no level on purpose
+  github: { match: "github/*", levels: { read: { tools: ["list_*", get_file] }, elevated: { tools: [merge_pull_request, delete_branch] } } }
+  mail: { match: "mail/*", levels: { read: { tools: [search_messages] }, elevated: { tools: [send_message] } } }
+agents:
+  claude-code: { services: [demo, github, mail], allow: ["demo:read", github], deny: [github/delete_branch], ask: ["github:elevated"], groups: [coding] }
+  codex: { services: [github], allow: ["github:read"], groups: [coding] }
+  newsletter-bot: { services: [mail] }

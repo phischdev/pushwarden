@@ -1,0 +1,9 @@
+{
+  "providers": {
+    "docs": { "type": "http", "url": "http://mcp:8080/mcp", "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" } }
+  },
+  "agents": {
+    "agent-a": { "groups": ["team"], "ask": ["docs/*"] },
+    "agent-b": { "ask": ["docs/*"] }
+  }
+}

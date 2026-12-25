@@ -1,0 +1,111 @@
+From 2616e3e57acc138bdaab15fd4e9cdef26c81dd3e Mon Sep 17 00:00:00 2001
+From: warden <warden@localhost>
+Date: Sat, 19 Dec 2026 14:57:51 +0100
+Subject: [PATCH] Warden: derive session ids, so rules per session survive a
+ restart
+
+---
+ src/gateway.ts                     | 22 ++++++++++++++---
+ test/warden-stable-session.test.ts | 39 ++++++++++++++++++++++++++++++
+ 2 files changed, 58 insertions(+), 3 deletions(-)
+ create mode 100644 test/warden-stable-session.test.ts
+
+diff --git a/src/gateway.ts b/src/gateway.ts
+index bc47a38..a9a00cc 100644
+--- a/src/gateway.ts
++++ b/src/gateway.ts
+@@ -1,4 +1,4 @@
+-import { randomUUID } from 'crypto';
++import { createHmac, randomUUID } from 'crypto';
+ import { createConnection, isIP } from 'net';
+ import Fastify from 'fastify';
+ import type { FastifyInstance } from 'fastify';
+@@ -611,7 +611,8 @@ export class Gateway {
+    * The opaque downstream id for an agent-supplied session key. Keys come from agents, so each
+    * agent's map is an LRU: re-inserting on every hit keeps live sessions at the young end, and the
+    * oldest key is dropped once the cap is reached. The maps are per agent, so another agent's churn
+-   * never evicts these sessions. A session evicted and seen again gets a fresh id.
++   * never evicts these sessions. A session evicted and seen again gets a fresh id, unless there is a
++   * management secret to derive a stable one from.
+    */
+   private downstreamSessionIdFor(agentId: string, key: string): string {
+     let ids = this.downstreamSessionIds.get(agentId);
+@@ -623,7 +624,8 @@ export class Gateway {
+     if (id) {
+       ids.delete(key);
+     } else {
+-      id = randomUUID();
++      // Warden-Patch: derived, not random, so rules bound to a session survive a restart.
++      id = this.stableSessionId(agentId, key) ?? randomUUID();
+       if (ids.size >= MAX_DOWNSTREAM_SESSION_IDS) {
+         const oldest = ids.keys().next().value;
+         if (oldest !== undefined) ids.delete(oldest);
+@@ -633,6 +635,20 @@ export class Gateway {
+     return id;
+   }
+ 
++  /**
++   * Warden-Patch: keyed with the management secret, because the id goes to upstream providers: they
++   * can neither read the agent's session name from it nor guess the id of another session. Changing
++   * the secret changes every id.
++   */
++  private stableSessionId(agentId: string, key: string): string | undefined {
++    const secret = this.config.server.management_api.api_secret;
++    if (!secret) return undefined;
++    const hex = createHmac('sha256', secret)
++      .update(JSON.stringify(['downstream-session', agentId, key]))
++      .digest('hex');
++    return hex.slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
++  }
++
+   private requiresToolsApiSessionId(agentId: string, toolName: string): boolean {
+     const agentConfig = this.config.agents[agentId];
+     if (!agentConfig) return false;
+diff --git a/test/warden-stable-session.test.ts b/test/warden-stable-session.test.ts
+new file mode 100644
+index 0000000..c2b30d9
+--- /dev/null
++++ b/test/warden-stable-session.test.ts
+@@ -0,0 +1,39 @@
++import { describe, expect, it } from 'vitest';
++import { GatewayConfig } from '../src/config/schema.js';
++import { Gateway } from '../src/gateway.js';
++
++// Warden-Patch: the id a session rule is bound to is the same after a restart.
++type SessionIds = { downstreamSessionIdFor(agentId: string, key: string): string };
++const gateway = (secret?: string) =>
++  new Gateway(
++    GatewayConfig.parse({
++      agents: { a: {}, b: {} },
++      ...(secret ? { server: { management_api: { api_secret: secret } } } : {}),
++    })
++  ) as unknown as SessionIds;
++
++describe('Warden: stable session ids', () => {
++  it('are the same in a new process and differ per agent, session and secret', () => {
++    const id = gateway('secret-1').downstreamSessionIdFor('a', 'a:chat');
++    expect(gateway('secret-1').downstreamSessionIdFor('a', 'a:chat')).toBe(id);
++    expect(id).toMatch(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
++    const others = [
++      gateway('secret-1').downstreamSessionIdFor('b', 'a:chat'),
++      gateway('secret-1').downstreamSessionIdFor('a', 'a:chat2'),
++      gateway('secret-2').downstreamSessionIdFor('a', 'a:chat'),
++    ];
++    expect(new Set([id, ...others]).size).toBe(4);
++  });
++
++  it('survive eviction from the per-agent cache', () => {
++    const g = gateway('secret-1');
++    const id = g.downstreamSessionIdFor('a', 'a:chat');
++    for (let i = 0; i < 10_001; i++) g.downstreamSessionIdFor('a', `a:${i}`);
++    expect(g.downstreamSessionIdFor('a', 'a:chat')).toBe(id);
++  });
++
++  it('stay random without a secret', () => {
++    const id = gateway().downstreamSessionIdFor('a', 'a:chat');
++    expect(gateway().downstreamSessionIdFor('a', 'a:chat')).not.toBe(id);
++  });
++});
+-- 
+2.56.1
+

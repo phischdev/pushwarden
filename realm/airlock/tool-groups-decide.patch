@@ -1,0 +1,271 @@
+From edd5d6f73712ca68641fa3f78ec91458b746fa09 Mon Sep 17 00:00:00 2001
+From: warden <warden@localhost>
+Date: Tue, 22 Dec 2026 15:32:20 +0100
+Subject: [PATCH 3/5] Warden: tool groups decide (a block wins, allow follows
+ includes, unsorted tools are refused)
+
+For tools of an agent services the allowlist asks the tree, not the patterns: a deny on the tool, its level or its service wins; an unsorted tool is refused (not sorted into a level yet) even under an allow on the service; otherwise the nearest node decides (tool, level, a level that includes it by allow, service), and without one Airlock asks. Only allow follows includes. The refusal tells the agent why.
+---
+ src/allowlist/engine.ts                |   9 ++
+ src/middleware/core/allowlist.ts       |   4 +-
+ src/tool-groups/decide.ts              |  56 ++++++++++++
+ test/warden-tool-groups-decide.test.ts | 121 +++++++++++++++++++++++++
+ 4 files changed, 189 insertions(+), 1 deletion(-)
+ create mode 100644 src/tool-groups/decide.ts
+ create mode 100644 test/warden-tool-groups-decide.test.ts
+
+diff --git a/src/allowlist/engine.ts b/src/allowlist/engine.ts
+index 141bdbb..0109ef6 100644
+--- a/src/allowlist/engine.ts
++++ b/src/allowlist/engine.ts
+@@ -1,6 +1,7 @@
+ import { bestSpecificity, specificity } from './pattern.js';
+ import { isAirlockApprovalTool } from '../airlock/tools.js';
+ import type { AgentConfig } from '../config/schema.js';
++import { decideTree } from '../tool-groups/decide.js';
+ import { ToolTree } from '../tool-groups/resolve.js';
+ import type { ToolGroupsConfig } from '../tool-groups/schema.js';
+ 
+@@ -17,6 +18,8 @@ export interface AllowlistEvaluation {
+   decision: DetailedDecision;
+   match?: AllowlistMatch;
+   candidates: AllowlistMatch[];
++  /** Warden-Patch: why a tool of a service is refused without a block (tool groups). */
++  reason?: string;
+ }
+ 
+ export class AllowlistEngine {
+@@ -74,6 +77,11 @@ export class AllowlistEngine {
+   evaluateDetailed(agentId: string, toolName: string): AllowlistEvaluation {
+     const agent = this.agents[agentId];
+     if (!agent) return { decision: 'default-deny', candidates: [] };
++    // Warden-Patch: tools of an agent's services are decided by the tree, not by patterns.
++    if (agent.services !== undefined) {
++      const decided = decideTree(this.tree, agent, agentId, toolName);
++      if (decided) return decided;
++    }
+ 
+     // Pure specificity: most specific matching pattern wins across all tiers.
+     // Ties break deny > remembered allow > ask > allow. Remembered allow is an
+@@ -139,6 +147,7 @@ function matchingPatterns(
+  */
+ function canNeedApproval(agent: AgentConfig): boolean {
+   return (
++    agent.services !== undefined || // Warden-Patch: tool groups ask unless told otherwise
+     agent.ask.length > 0 ||
+     (agent.events?.ask.length ?? 0) > 0 ||
+     (agent.exec?.ask.length ?? 0) > 0 ||
+diff --git a/src/middleware/core/allowlist.ts b/src/middleware/core/allowlist.ts
+index e20ec18..5748d78 100644
+--- a/src/middleware/core/allowlist.ts
++++ b/src/middleware/core/allowlist.ts
+@@ -16,6 +16,8 @@ export function allowlistMiddleware(): Middleware {
+ 
+     const decision = ctx.deps.allowlist.evaluate(ctx.agentId, ctx.toolName);
+     if (decision === 'deny') {
++      // Warden-Patch: why a tool group refuses a tool without a block ("not sorted into a level yet").
++      const reason = ctx.deps.allowlist.evaluateDetailed?.(ctx.agentId, ctx.toolName)?.reason;
+       log.info({ agentId: ctx.agentId, toolName: ctx.toolName }, 'Tool call denied by allowlist');
+       ctx.deps.auditLogger.log({
+         agent_id: ctx.agentId,
+@@ -26,7 +28,7 @@ export function allowlistMiddleware(): Middleware {
+       });
+       throw new ProtocolError(
+         ProtocolErrorCode.InvalidRequest,
+-        `Tool not available: ${ctx.toolName}`
++        `Tool not available: ${ctx.toolName}${reason ? ` (${reason})` : ''}`
+       );
+     }
+ 
+diff --git a/src/tool-groups/decide.ts b/src/tool-groups/decide.ts
+new file mode 100644
+index 0000000..d6d58a9
+--- /dev/null
++++ b/src/tool-groups/decide.ts
+@@ -0,0 +1,56 @@
++import type { AllowlistEvaluation, AllowlistMatch } from '../allowlist/engine.js';
++import type { AgentConfig } from '../config/schema.js';
++import type { ToolTree } from './resolve.js';
++
++/** Warden-Patch: why the tree refuses a tool although no block names it. */
++export const UNSORTED_REASON = 'not sorted into a level yet';
++
++/**
++ * The config's decision for a tool of one of the agent's services; undefined for anything else.
++ *
++ * 1. A deny on the tool, its level or its service wins. Blocks never follow `includes`.
++ * 2. A tool in no level of a service with levels is refused ("not sorted yet"), whatever allows.
++ * 3. Otherwise the nearest node decides: the tool, then its level (a level's own entry before an
++ *    allow that reaches it through `includes`), then the service. Only allow follows `includes`.
++ * 4. Nothing said: ask.
++ */
++export function decideTree(
++  tree: ToolTree,
++  agent: AgentConfig,
++  agentId: string,
++  tool: string
++): AllowlistEvaluation | undefined {
++  const placed = tree.place(agentId, tool);
++  if (!placed) return undefined;
++  const service = tree.agentServices(agentId).find((s) => s.id === placed.service)!;
++  const levelNode = placed.level ? `${service.id}:${placed.level}` : undefined;
++  const hit = (pattern: string, source: AllowlistMatch['source']): AllowlistEvaluation => ({
++    decision: source === 'deny' ? 'deny' : (source as 'ask' | 'allow'),
++    match: { pattern, specificity: 0, source },
++    candidates: [],
++  });
++
++  for (const node of [tool, levelNode, service.id]) {
++    if (node && agent.deny.includes(node)) return hit(node, 'deny');
++  }
++  if (!placed.level) return { decision: 'deny', reason: UNSORTED_REASON, candidates: [] };
++
++  const direct = (node: string) =>
++    agent.allow.includes(node)
++      ? hit(node, 'allow')
++      : agent.ask.includes(node)
++        ? hit(node, 'ask')
++        : undefined;
++  const viaIncludes = service.levels.find(
++    (l) =>
++      l.id !== placed.level &&
++      l.covers.includes(placed.level!) &&
++      agent.allow.includes(`${service.id}:${l.id}`)
++  );
++  return (
++    direct(tool) ??
++    direct(levelNode!) ??
++    (viaIncludes ? hit(`${service.id}:${viaIncludes.id}`, 'allow') : undefined) ??
++    direct(service.id) ?? { decision: 'ask', candidates: [] }
++  );
++}
+diff --git a/test/warden-tool-groups-decide.test.ts b/test/warden-tool-groups-decide.test.ts
+new file mode 100644
+index 0000000..21a5ee4
+--- /dev/null
++++ b/test/warden-tool-groups-decide.test.ts
+@@ -0,0 +1,121 @@
++import { describe, expect, it } from 'vitest';
++import { AllowlistEngine } from '../src/allowlist/engine.js';
++import { AgentConfig } from '../src/config/schema.js';
++import { ToolGroupsConfig } from '../src/tool-groups/schema.js';
++
++// Warden-Patch: tool groups, the config's decision.
++const groups = ToolGroupsConfig.parse({
++  tv: {
++    match: 'jungle/tv__*',
++    levels: {
++      read: { tools: ['shot'] },
++      write: { tools: ['press'], includes: ['read'] },
++      elevated: { tools: ['install'], includes: ['write'] },
++    },
++  },
++  miro: { match: 'jungle/miro__*' },
++});
++const offered = [
++  'jungle/tv__shot',
++  'jungle/tv__press',
++  'jungle/tv__install',
++  'jungle/tv__new',
++  'jungle/miro__r',
++  'jungle/other__x',
++].map((name) => ({ name, annotations: name.endsWith('__r') ? { readOnlyHint: true } : undefined }));
++
++function engine(agents: Record<string, Record<string, unknown>>): AllowlistEngine {
++  const e = new AllowlistEngine(
++    Object.fromEntries(Object.entries(agents).map(([k, v]) => [k, AgentConfig.parse(v)])),
++    groups
++  );
++  e.tree.setTools(offered);
++  return e;
++}
++const decide = (a: Record<string, unknown>, tool: string) =>
++  engine({ a }).evaluateDetailed('a', tool);
++
++describe('tool groups: decision', () => {
++  it('asks when nothing is said', () => {
++    expect(decide({ services: ['tv'] }, 'jungle/tv__shot').decision).toBe('ask');
++  });
++
++  it('lets a block win over every allow, also a closer one', () => {
++    expect(
++      decide(
++        { services: ['tv'], allow: ['jungle/tv__install'], deny: ['tv'] },
++        'jungle/tv__install'
++      ).decision
++    ).toBe('deny');
++    expect(
++      decide(
++        { services: ['tv'], allow: ['tv:elevated'], deny: ['jungle/tv__install'] },
++        'jungle/tv__install'
++      ).decision
++    ).toBe('deny');
++  });
++
++  it('follows includes for allow only', () => {
++    expect(decide({ services: ['tv'], allow: ['tv:elevated'] }, 'jungle/tv__shot').decision).toBe(
++      'allow'
++    );
++    expect(
++      decide({ services: ['tv'], ask: ['tv:elevated'], allow: ['tv'] }, 'jungle/tv__shot').decision
++    ).toBe('allow');
++    expect(decide({ services: ['tv'], ask: ['tv:elevated'] }, 'jungle/tv__shot').decision).toBe(
++      'ask'
++    );
++    expect(decide({ services: ['tv'], deny: ['tv:elevated'] }, 'jungle/tv__shot').decision).toBe(
++      'ask'
++    );
++    expect(decide({ services: ['tv'], allow: ['tv:write'] }, 'jungle/tv__install').decision).toBe(
++      'ask'
++    );
++  });
++
++  it('takes the nearest node, and a level own entry before an included allow', () => {
++    expect(
++      decide({ services: ['tv'], allow: ['tv'], ask: ['tv:elevated'] }, 'jungle/tv__install')
++        .decision
++    ).toBe('ask');
++    expect(
++      decide({ services: ['tv'], ask: ['tv'], allow: ['jungle/tv__install'] }, 'jungle/tv__install')
++        .decision
++    ).toBe('allow');
++    expect(
++      decide({ services: ['tv'], allow: ['tv:elevated'], ask: ['tv:read'] }, 'jungle/tv__shot')
++        .decision
++    ).toBe('ask');
++  });
++
++  it('refuses unsorted tools even with an allow on the service', () => {
++    const r = decide({ services: ['tv'], allow: ['tv'] }, 'jungle/tv__new');
++    expect(r.decision).toBe('deny');
++    expect(r.reason).toMatch(/not sorted/);
++  });
++
++  it('uses fallback levels from the server hints', () => {
++    expect(decide({ services: ['miro'], allow: ['miro:read'] }, 'jungle/miro__r').decision).toBe(
++      'allow'
++    );
++    expect(decide({ services: ['miro'], allow: ['miro:write'] }, 'jungle/miro__r').decision).toBe(
++      'allow'
++    );
++  });
++
++  it('refuses tools outside the agent services, also by raw name', () => {
++    expect(decide({ services: ['tv'] }, 'jungle/miro__r').decision).toBe('default-deny');
++    expect(decide({ services: ['tv'] }, 'jungle/other__x').decision).toBe('default-deny');
++  });
++
++  it('lets approval tools through for tree agents, as for agents that can ask', () => {
++    expect(decide({ services: ['tv'] }, 'airlock/request_approval').decision).toBe('allow');
++  });
++
++  it('leaves agents without services exactly as before', () => {
++    const e = engine({ old: { allow: ['jungle/*'], deny: ['jungle/tv__install'] } });
++    expect(e.evaluateDetailed('old', 'jungle/tv__shot').decision).toBe('allow');
++    expect(e.evaluateDetailed('old', 'jungle/tv__install').decision).toBe('deny');
++    expect(e.evaluateDetailed('old', 'jungle/tv__new').decision).toBe('allow');
++  });
++});
+-- 
+2.56.1
+

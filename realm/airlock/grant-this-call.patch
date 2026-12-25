@@ -1,0 +1,137 @@
+From 95a622a99956c040c7d011c608cbe2cdbff7b05e Mon Sep 17 00:00:00 2001
+From: warden <warden@localhost>
+Date: Wed, 16 Dec 2026 01:47:35 +0100
+Subject: [PATCH] Warden: grant exactly this call (scope call) through the API
+
+---
+ src/hitl/engine.ts             |  3 ++
+ src/hitl/grant-api.ts          | 10 ++++--
+ src/hitl/grants.ts             |  3 +-
+ test/warden-call-grant.test.ts | 66 ++++++++++++++++++++++++++++++++++
+ 4 files changed, 79 insertions(+), 3 deletions(-)
+ create mode 100644 test/warden-call-grant.test.ts
+
+diff --git a/src/hitl/engine.ts b/src/hitl/engine.ts
+index 893bdaf..f37c1ed 100644
+--- a/src/hitl/engine.ts
++++ b/src/hitl/engine.ts
+@@ -701,6 +701,9 @@ export class HitlEngine implements ApprovalApi {
+       );
+     }
+     switch (spec.scope) {
++      // Warden-Patch: the narrowest grant, bound to the fingerprint of the arguments the operator saw.
++      case 'call':
++        return { kind: 'call', tool: subject.tool, fingerprint: subject.fingerprint };
+       case 'tool':
+         return { kind: 'tool', tool: subject.tool };
+       case 'tier': {
+diff --git a/src/hitl/grant-api.ts b/src/hitl/grant-api.ts
+index 24677d9..ec50a71 100644
+--- a/src/hitl/grant-api.ts
++++ b/src/hitl/grant-api.ts
+@@ -32,8 +32,14 @@ export function parseGrantSpecInput(raw: unknown): { spec?: GrantSpec; error?: s
+   if (raw === undefined || raw === null) return {};
+   if (!isRecord(raw)) return { error: 'grant must be an object' };
+   const scope = raw.scope;
+-  if (scope !== 'tool' && scope !== 'tier' && scope !== 'provider' && scope !== 'profile') {
+-    return { error: 'grant.scope must be tool, tier, provider or profile' };
++  if (
++    scope !== 'call' &&
++    scope !== 'tool' &&
++    scope !== 'tier' &&
++    scope !== 'provider' &&
++    scope !== 'profile'
++  ) {
++    return { error: 'grant.scope must be call, tool, tier, provider or profile' };
+   }
+   const tier = raw.tier;
+   if (tier !== undefined && tier !== 'read' && tier !== 'write') {
+diff --git a/src/hitl/grants.ts b/src/hitl/grants.ts
+index 1db4d4c..24e81e6 100644
+--- a/src/hitl/grants.ts
++++ b/src/hitl/grants.ts
+@@ -91,7 +91,8 @@ export interface ApprovalSubject {
+ 
+ /** An operator's request to turn an approval into a grant. */
+ export interface GrantSpec {
+-  scope: 'tool' | 'tier' | 'provider' | 'profile';
++  /** Warden-Patch: `call` = this exact call (same tool, same arguments) again, e.g. for 15 minutes. */
++  scope: 'call' | 'tool' | 'tier' | 'provider' | 'profile';
+   /** For scope=tier: which tier to cover (default: the request's own tier, capped at write). */
+   tier?: 'read' | 'write';
+   /** For scope=tier: limit to the request's provider (default true). */
+diff --git a/test/warden-call-grant.test.ts b/test/warden-call-grant.test.ts
+new file mode 100644
+index 0000000..cdde203
+--- /dev/null
++++ b/test/warden-call-grant.test.ts
+@@ -0,0 +1,66 @@
++import { describe, expect, it, vi } from 'vitest';
++import { HitlEngine } from '../src/hitl/engine.js';
++import { fingerprintCall, type ApprovalSubject } from '../src/hitl/grants.js';
++import { parseGrantSpecInput } from '../src/hitl/grant-api.js';
++
++// Warden-Patch: an approval can leave a grant for exactly the call the operator saw.
++function engine() {
++  const audit = {
++    insertHitl: vi.fn(),
++    updateHitlStatus: vi.fn(),
++    getHitlById: vi.fn(),
++    getPendingHitl: vi.fn().mockReturnValue([]),
++    log: vi.fn(),
++  } as unknown as import('../src/audit/logger.js').AuditLogger;
++  const provider = {
++    init: vi.fn().mockResolvedValue(undefined),
++    notify: vi.fn().mockResolvedValue(undefined),
++    updateApprovalStatus: vi.fn().mockResolvedValue(undefined),
++    stop: vi.fn().mockResolvedValue(undefined),
++  };
++  return new HitlEngine(audit, provider, 5000);
++}
++
++function subject(args: Record<string, unknown>, extra: Partial<ApprovalSubject> = {}): ApprovalSubject {
++  return {
++    agentId: 'agent-a',
++    tool: 'tv/install',
++    fingerprint: fingerprintCall('tv/install', args),
++    provider: 'tv',
++    tier: 'destructive',
++    escalated: false,
++    ...extra,
++  };
++}
++
++function ask(e: HitlEngine, s: ApprovalSubject) {
++  return e.create({ agentId: s.agentId, tool: s.tool, args: {}, kind: 'call', mode: 'sync', subject: s });
++}
++
++describe('Warden: exact-call grants', () => {
++  it('accepts scope=call in the API body', () => {
++    expect(parseGrantSpecInput({ scope: 'call', duration_ms: 900000 }).spec).toEqual({
++      scope: 'call',
++      durationMs: 900000,
++    });
++  });
++
++  it('covers the same arguments only', () => {
++    const e = engine();
++    const same = subject({ apk: 'a.apk' });
++    const first = ask(e, same);
++    const out = e.approve(first.id, { grant: { scope: 'call', durationMs: 900000 } });
++    expect(out?.grant?.scope).toEqual({ kind: 'call', tool: 'tv/install', fingerprint: same.fingerprint });
++    expect(e.consumeGrant(same)).toBeDefined();
++    expect(e.consumeGrant(subject({ apk: 'b.apk' }))).toBeUndefined();
++  });
++
++  it('stays in its session when session-only', () => {
++    const e = engine();
++    const s1 = subject({ apk: 'a.apk' }, { sessionId: 's1' });
++    const first = ask(e, s1);
++    e.approve(first.id, { grant: { scope: 'call', durationMs: 900000, sessionOnly: true } });
++    expect(e.consumeGrant(s1)).toBeDefined();
++    expect(e.consumeGrant(subject({ apk: 'a.apk' }, { sessionId: 's2' }))).toBeUndefined();
++  });
++});
+-- 
+2.56.1
+

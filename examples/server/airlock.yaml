@@ -1,0 +1,20 @@
+providers:
+  github:
+    type: http
+    url: https://api.githubcopilot.com/mcp/
+    headers: { Authorization: "Bearer ${GITHUB_TOKEN}" }   # GITHUB_TOKEN=... goes into secrets.env
+tool_groups:
+  github:
+    match: "github/*"
+    levels:
+      read: { tools: [get_me, list_issues, get_file_contents] }
+      write: { tools: [create_branch, create_or_update_file] }
+      elevated: { tools: [merge_pull_request, delete_file] }
+agents:
+  claude-code:
+    services: [github]
+    allow: [github:read]        # write and elevated ask you
+  codex:
+    services: [github]
+    allow: [github:read]
+    deny: [github:elevated]     # never, without asking you

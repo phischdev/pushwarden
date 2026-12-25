@@ -1,0 +1,7 @@
+# A server with a domain. Pick one way to get HTTPS:
+#   https: caddy   the bundled Caddy gets a certificate; the domain must point to this server, ports 80 and 443 open
+#   https: none    "tailscale serve" or your own proxy forwards https://<domain> to 127.0.0.1:8798 (app) and
+#                  /agents/* to 127.0.0.1:4111 (gateway)
+domain: warden.example.com
+https: caddy
+approval_timeout: 30m

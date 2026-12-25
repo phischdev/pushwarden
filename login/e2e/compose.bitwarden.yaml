@@ -1,0 +1,17 @@
+# In addition to compose.yaml with STORE=bitwarden: a throwaway Vaultwarden at vault.test, reachable through store-egress only
+services:
+  secret-store:
+    environment: { NODE_EXTRA_CA_CERTS: /ca.crt }
+    volumes: ["./data/tls.crt:/ca.crt:ro"]
+  store-egress: { networks: { vault: {} } }
+  vault:
+    image: node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+    entrypoint: ["${VAULTWARDEN}/bin/vaultwarden"]
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE, DAC_OVERRIDE]
+    environment: { DATA_FOLDER: /d/vw, WEB_VAULT_ENABLED: "false", SIGNUPS_ALLOWED: "true", ROCKET_PORT: "443", ROCKET_ADDRESS: 0.0.0.0, ROCKET_TLS: '{certs="/d/tls.crt",key="/d/tls.key"}', DOMAIN: https://vault.test }
+    volumes: ["/nix/store:/nix/store:ro", "./data:/d"]
+    networks: { vault: { aliases: [vault.test] } }
+networks:
+  vault: { internal: true, ipam: { config: [{ subnet: 11.232.0.0/24 }] } }

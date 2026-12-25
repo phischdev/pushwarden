@@ -1,0 +1,573 @@
+From 461279bdc12462dc87d3efb1b3740327f84971e6 Mon Sep 17 00:00:00 2001
+From: warden <warden@localhost>
+Date: Wed, 16 Dec 2026 01:51:05 +0100
+Subject: [PATCH] Warden: grants that deny, for a time or for good
+
+---
+ src/hitl/api.ts                  |  32 +++++-
+ src/hitl/engine.ts               |  68 +++++++++++-
+ src/hitl/grant-api.ts            |   6 ++
+ src/hitl/grants.ts               |  52 +++++++++-
+ src/middleware/core/hitl-gate.ts |  37 ++++++-
+ test/warden-deny-grant.test.ts   | 172 +++++++++++++++++++++++++++++++
+ 6 files changed, 355 insertions(+), 12 deletions(-)
+ create mode 100644 test/warden-deny-grant.test.ts
+
+diff --git a/src/hitl/api.ts b/src/hitl/api.ts
+index 92e6e2d..fdad88c 100644
+--- a/src/hitl/api.ts
++++ b/src/hitl/api.ts
+@@ -1,6 +1,12 @@
+ import type { FastifyInstance } from 'fastify';
+ import type { HitlEngine } from './engine.js';
+-import { approveWithGrant, parseGrantSpecInput, registerGrantRoutes } from './grant-api.js';
++import {
++  approveWithGrant,
++  parseGrantSpecInput,
++  registerGrantRoutes,
++  serializeGrant,
++} from './grant-api.js';
++import { GrantSpecError } from './engine.js';
+ import { checkRequestSecurity, type RequestSecurityOptions } from '../security/request.js';
+ 
+ // eslint-disable-next-line @typescript-eslint/require-await
+@@ -43,7 +49,29 @@ export async function hitlApiPlugin(
+       reply.code(404);
+       return { error: 'No pending approval found for id' };
+     }
+-    const body = request.body as { reason?: string } | undefined;
++    const body = request.body as { reason?: string; grant?: unknown } | undefined;
++    // Warden-Patch: a deny may leave a block (same body shape as an approval grant).
++    if (body?.grant !== undefined) {
++      const parsed = parseGrantSpecInput(body.grant);
++      if (parsed.error || !parsed.spec) {
++        reply.code(400);
++        return { error: parsed.error ?? 'Invalid grant' };
++      }
++      try {
++        const out = engine.denyWithGrant(id, parsed.spec, body.reason);
++        return reply.send({
++          ok: true,
++          denied: out?.denied ?? [],
++          ...(out ? { grant: serializeGrant(out.grant) } : {}),
++        });
++      } catch (err) {
++        if (err instanceof GrantSpecError) {
++          reply.code(400);
++          return { error: err.message };
++        }
++        throw err;
++      }
++    }
+     engine.deny(id, body?.reason);
+     return reply.send({ ok: true });
+   });
+diff --git a/src/hitl/engine.ts b/src/hitl/engine.ts
+index f37c1ed..5cd9696 100644
+--- a/src/hitl/engine.ts
++++ b/src/hitl/engine.ts
+@@ -473,13 +473,71 @@ export class HitlEngine implements ApprovalApi {
+     return this.grants.consume(subject);
+   }
+ 
++  /** Warden-Patch: best allow grant covering this call, without consuming it. */
++  findGrant(subject: ApprovalSubject): Grant | undefined {
++    return this.grants.find(subject);
++  }
++
++  /** Warden-Patch: narrowest block covering this call. */
++  findDenyGrant(subject: ApprovalSubject): Grant | undefined {
++    return this.grants.findDeny(subject);
++  }
++
++  /**
++   * Warden-Patch: deny a pending call and leave a block with the given scope (e.g. this tool in this
++   * session for 15 minutes, or a profile for good). Other pending calls it covers are denied too.
++   */
++  denyWithGrant(
++    id: string,
++    spec: GrantSpec,
++    reason?: string
++  ): { denied: string[]; grant: Grant } | undefined {
++    const req = this.pending.get(id);
++    if (!req) return undefined;
++    if (spec.maxUses !== undefined) throw new GrantSpecError('A block has no use limit');
++    if (spec.sessionOnly && !req.subject?.sessionId) {
++      throw new GrantSpecError('This request has no session to bind a session-only block to');
++    }
++    const scope = this.scopeFromSpec(req, spec, true);
++    const durationMs = this.clampDuration(spec.durationMs);
++    const grant = this.grants.create({
++      agentId: req.agentId,
++      ...(spec.sessionOnly ? { sessionId: req.subject!.sessionId } : {}),
++      scope,
++      source: 'approval',
++      approvalId: req.id,
++      label: `deny ${describeScope(scope)} for ${formatDuration(durationMs)}`,
++      expiresAt: new Date(Date.now() + durationMs).toISOString(),
++      effect: 'deny',
++    });
++    this.denyRequest(req, reason);
++    return { denied: [req.id, ...this.sweepPendingDeny(grant, reason)], grant };
++  }
++
++  /** Warden-Patch: deny every pending call a new block covers. */
++  private sweepPendingDeny(grant: Grant, reason?: string): string[] {
++    const denied: string[] = [];
++    for (const other of [...this.pending.values()]) {
++      if (other.kind !== 'call' || !other.subject) continue;
++      if (!this.grants.covers(grant, other.subject, true)) continue;
++      this.denyRequest(other, reason);
++      denied.push(other.id);
++    }
++    return denied;
++  }
++
+   /** Create a grant directly (operator pre-approval, not tied to a request). */
+   createOperatorGrant(params: {
+     agentId: string;
+     scope: GrantScope;
+     durationMs?: number;
+     maxUses?: number;
++    /** Warden-Patch: `deny` creates a block instead of an allow. */
++    effect?: 'deny';
+   }): Grant {
++    if (params.effect === 'deny' && params.maxUses !== undefined) {
++      throw new GrantSpecError('A block has no use limit');
++    }
+     if (params.scope.kind === 'call') {
+       throw new GrantSpecError('call grants are created by plans and async approvals only');
+     }
+@@ -491,11 +549,13 @@ export class HitlEngine implements ApprovalApi {
+       agentId: params.agentId,
+       scope: params.scope,
+       source: 'operator',
+-      label: `${describeScope(params.scope)} for ${formatDuration(durationMs)}`,
++      label: `${params.effect === 'deny' ? 'deny ' : ''}${describeScope(params.scope)} for ${formatDuration(durationMs)}`,
+       expiresAt: new Date(Date.now() + durationMs).toISOString(),
+       ...(params.maxUses !== undefined ? { usesRemaining: params.maxUses } : {}),
++      ...(params.effect === 'deny' ? { effect: 'deny' as const } : {}),
+     });
+-    this.sweepPending(grant);
++    if (params.effect === 'deny') this.sweepPendingDeny(grant);
++    else this.sweepPending(grant);
+     return grant;
+   }
+ 
+@@ -684,12 +744,12 @@ export class HitlEngine implements ApprovalApi {
+     return approved;
+   }
+ 
+-  private scopeFromSpec(req: PendingRequest, spec: GrantSpec): GrantScope {
++  private scopeFromSpec(req: PendingRequest, spec: GrantSpec, forDeny = false): GrantScope {
+     const subject = req.subject;
+     if (!subject || req.kind !== 'call') {
+       throw new GrantSpecError('Only tool-call approvals can be turned into a grant');
+     }
+-    if (subject.escalated) {
++    if (subject.escalated && !forDeny) {
+       throw new GrantSpecError(
+         'This call was flagged for review by a security check; it cannot be widened into a grant'
+       );
+diff --git a/src/hitl/grant-api.ts b/src/hitl/grant-api.ts
+index ec50a71..ebfc9ec 100644
+--- a/src/hitl/grant-api.ts
++++ b/src/hitl/grant-api.ts
+@@ -85,9 +85,12 @@ export function parseOperatorGrantInput(raw: unknown): {
+   scope?: GrantScope;
+   durationMs?: number;
+   maxUses?: number;
++  effect?: 'deny';
+   error?: string;
+ } {
+   if (!isRecord(raw)) return { error: 'body must be an object' };
++  // Warden-Patch: `effect: "deny"` creates a block instead of an allow.
++  if (raw.effect !== undefined && raw.effect !== 'deny') return { error: 'effect must be deny' };
+   const agentId = field(raw, 'agent', 'agentId');
+   if (typeof agentId !== 'string' || !agentId) return { error: 'agent is required' };
+   const scopeRaw = raw.scope;
+@@ -129,6 +132,7 @@ export function parseOperatorGrantInput(raw: unknown): {
+     scope,
+     ...(durationMs ? { durationMs } : {}),
+     ...(maxUses !== undefined ? { maxUses } : {}),
++    ...(raw.effect === 'deny' ? { effect: 'deny' as const } : {}),
+   };
+ }
+ 
+@@ -144,6 +148,7 @@ export function serializeGrant(grant: Grant): Record<string, unknown> {
+     createdAt: grant.createdAt,
+     ...(grant.expiresAt ? { expiresAt: grant.expiresAt } : {}),
+     ...(grant.usesRemaining !== undefined ? { usesRemaining: grant.usesRemaining } : {}),
++    ...(grant.effect ? { effect: grant.effect } : {}),
+   };
+ }
+ 
+@@ -249,6 +254,7 @@ export function registerGrantRoutes(
+         scope: parsed.scope,
+         ...(parsed.durationMs ? { durationMs: parsed.durationMs } : {}),
+         ...(parsed.maxUses ? { maxUses: parsed.maxUses } : {}),
++        ...(parsed.effect ? { effect: parsed.effect } : {}),
+       });
+       return { ok: true, grant: serializeGrant(grant) };
+     } catch (err) {
+diff --git a/src/hitl/grants.ts b/src/hitl/grants.ts
+index 24e81e6..b1e5ff2 100644
+--- a/src/hitl/grants.ts
++++ b/src/hitl/grants.ts
+@@ -60,6 +60,31 @@ export interface Grant {
+   expiresAt?: string;
+   /** Remaining uses; undefined = unlimited until expiry. */
+   usesRemaining?: number;
++  /**
++   * Warden-Patch: `deny` turns the grant into a block with the same scope, session and expiry rules:
++   * covered calls are refused at once instead of asking. Never consumed, never auto-approves.
++   */
++  effect?: 'deny';
++}
++
++/** Warden-Patch: how narrow a grant is, for deny-vs-allow precedence (higher = narrower). */
++const KIND_RANK: Record<GrantScope['kind'], number> = {
++  call: 4,
++  tool: 3,
++  profile: 2,
++  tier: 1,
++  provider: 1,
++};
++
++/**
++ * Warden-Patch: true when grant `a` is strictly narrower than `b`: session-bound beats agent-wide,
++ * then call > tool > profile > tier/provider. Equal rank is not narrower, so a block wins ties.
++ */
++export function narrowerThan(a: Grant, b: Grant): boolean {
++  const sa = a.sessionId ? 1 : 0;
++  const sb = b.sessionId ? 1 : 0;
++  if (sa !== sb) return sa > sb;
++  return KIND_RANK[a.scope.kind] > KIND_RANK[b.scope.kind];
+ }
+ 
+ /** Everything the gate knows about a call that needs approval. */
+@@ -167,7 +192,9 @@ export class GrantStore {
+     for (const row of rows) {
+       if (this.grants.has(row.id)) continue;
+       try {
+-        const scope = JSON.parse(row.scope) as GrantScope;
++        // Warden-Patch: a block stores its effect inside the scope JSON (no schema change).
++        const { effect, ...rest } = JSON.parse(row.scope) as GrantScope & { effect?: string };
++        const scope = rest as GrantScope;
+         this.grants.set(row.id, {
+           id: row.id,
+           agentId: row.agent_id,
+@@ -179,6 +206,7 @@ export class GrantStore {
+           createdAt: row.created_at,
+           ...(row.expires_at ? { expiresAt: row.expires_at } : {}),
+           ...(row.uses_remaining !== null ? { usesRemaining: row.uses_remaining } : {}),
++          ...(effect === 'deny' ? { effect: 'deny' as const } : {}),
+         });
+       } catch (err) {
+         log.warn({ err, id: row.id }, 'Skipping unreadable persisted grant');
+@@ -198,7 +226,9 @@ export class GrantStore {
+       id: grant.id,
+       agent_id: grant.agentId,
+       session_id: grant.sessionId ?? null,
+-      scope: JSON.stringify(grant.scope),
++      scope: JSON.stringify(
++        grant.effect === 'deny' ? { ...grant.scope, effect: 'deny' } : grant.scope
++      ),
+       source: grant.source,
+       approval_id: grant.approvalId ?? null,
+       label: grant.label ?? null,
+@@ -253,12 +283,25 @@ export class GrantStore {
+     let best: Grant | undefined;
+     for (const grant of this.grants.values()) {
+       if (onlyIds && !onlyIds.has(grant.id)) continue;
++      if (grant.effect === 'deny') continue;
+       if (!this.covers(grant, subject)) continue;
+       if (!best || SCOPE_PRIORITY[grant.scope.kind] < SCOPE_PRIORITY[best.scope.kind]) best = grant;
+     }
+     return best;
+   }
+ 
++  /** Warden-Patch: the narrowest active block covering a subject (escalated calls included). */
++  findDeny(subject: ApprovalSubject): Grant | undefined {
++    this.prune();
++    let best: Grant | undefined;
++    for (const grant of this.grants.values()) {
++      if (grant.effect !== 'deny') continue;
++      if (!this.covers(grant, subject, true)) continue;
++      if (!best || narrowerThan(grant, best)) best = grant;
++    }
++    return best;
++  }
++
+   /**
+    * Find and consume one use of the best grant covering a subject.
+    *
+@@ -310,7 +353,7 @@ export class GrantStore {
+     return true;
+   }
+ 
+-  covers(grant: Grant, subject: ApprovalSubject): boolean {
++  covers(grant: Grant, subject: ApprovalSubject, forDeny = false): boolean {
+     if (!this.isActive(grant)) return false;
+     if (grant.agentId !== subject.agentId) return false;
+     if (grant.sessionId && grant.sessionId !== subject.sessionId) return false;
+@@ -320,7 +363,8 @@ export class GrantStore {
+       if (subject.detectorEscalated && grant.source === 'plan') return false;
+       return scope.tool === subject.tool && scope.fingerprint === subject.fingerprint;
+     }
+-    if (subject.escalated) return false;
++    // Warden-Patch: a block may cover escalated calls; only an allow must not widen past a check.
++    if (subject.escalated && !forDeny) return false;
+     // Event subscriptions (`event:<provider>/<name>`) must never be implicitly authorized by
+     // tool-level provider, tier, or profile grants — only an exact `call` or exact `tool` grant
+     // scoped to `event:<name>` may cover them.
+diff --git a/src/middleware/core/hitl-gate.ts b/src/middleware/core/hitl-gate.ts
+index 7f021cd..0d896cc 100644
+--- a/src/middleware/core/hitl-gate.ts
++++ b/src/middleware/core/hitl-gate.ts
+@@ -3,7 +3,12 @@ import type { AirlockCallContext } from '../../airlock/context.js';
+ import type { SandboxDisplayInfo } from '../../sandbox/index.js';
+ import type { Middleware, ToolCallContext, ToolCallResponse } from '../types.js';
+ import { serializeAuditArgs } from '../audit-args.js';
+-import { fingerprintCall, type ApprovalSubject } from '../../hitl/grants.js';
++import {
++  fingerprintCall,
++  narrowerThan,
++  type ApprovalSubject,
++  type Grant,
++} from '../../hitl/grants.js';
+ import {
+   fingerprintCallWithUploads,
+   type UploadFingerprintBinding,
+@@ -35,6 +40,16 @@ function errorResponse(message: string): ToolCallResponse {
+   };
+ }
+ 
++/** Warden-Patch: what the agent is told when a block covers its call. */
++const NEVER_MS = 365 * 24 * 60 * 60_000;
++function blockMessage(grant: Grant): string {
++  const until = grant.expiresAt ? Date.parse(grant.expiresAt) : Number.POSITIVE_INFINITY;
++  if (until - Date.now() > NEVER_MS) {
++    return 'Blocked by the operator: this call is not allowed in these circumstances. Do not retry or ask again.';
++  }
++  return `Blocked by the operator until ${grant.expiresAt}. Do not retry or ask again before then.`;
++}
++
+ /** What the grant store and approval UIs need to know about this call. */
+ export function approvalSubjectFor(ctx: ToolCallContext): ApprovalSubject {
+   const sessionId = ctx.meta.downstreamSessionId;
+@@ -105,6 +120,22 @@ export function hitlGateMiddleware(): Middleware {
+     const airlockContext = ctx.meta.airlockContext as AirlockCallContext | undefined;
+     const subject = approvalSubjectFor(ctx);
+ 
++    // Warden-Patch: a block wins unless an allow grant is strictly narrower (ties go to the block).
++    const block = hitlEngine.findDenyGrant?.(subject);
++    if (block) {
++      const allow = hitlEngine.findGrant?.(subject);
++      if (!allow || !narrowerThan(allow, block)) {
++        auditLogger.log({
++          agent_id: ctx.agentId,
++          request_id: ctx.callId,
++          tool: ctx.toolName,
++          args: serializeAuditArgs(ctx.args, ctx.meta),
++          result: 'hitl_denied',
++        });
++        return errorResponse(blockMessage(block));
++      }
++    }
++
+     const grant = hitlEngine.consumeGrant(subject);
+     if (grant) {
+       ctx.meta.approvalGrantId = grant.id;
+@@ -222,7 +253,9 @@ export function hitlGateMiddleware(): Middleware {
+         args: serializeAuditArgs(ctx.args, ctx.meta),
+         result: 'hitl_denied',
+       });
+-      return errorResponse('Request denied by operator');
++      // Warden-Patch: if the operator left a block with the denial, say how long it holds.
++      const block = hitlEngine.findDenyGrant?.(subject);
++      return errorResponse(block ? blockMessage(block) : 'Request denied by operator');
+     }
+     if (result === 'timeout') {
+       auditLogger.log({
+diff --git a/test/warden-deny-grant.test.ts b/test/warden-deny-grant.test.ts
+new file mode 100644
+index 0000000..24b9b33
+--- /dev/null
++++ b/test/warden-deny-grant.test.ts
+@@ -0,0 +1,172 @@
++import { describe, expect, it, vi } from 'vitest';
++import { HitlEngine, GrantSpecError } from '../src/hitl/engine.js';
++import { GrantStore, fingerprintCall, type ApprovalSubject } from '../src/hitl/grants.js';
++import { hitlGateMiddleware } from '../src/middleware/core/hitl-gate.js';
++import type { ToolCallContext } from '../src/middleware/types.js';
++import type { AgentConfig } from '../src/config/schema.js';
++import type { ApprovalGrantEntry } from '../src/audit/db.js';
++
++// Warden-Patch: grants with effect "deny" block calls.
++function audit() {
++  return {
++    insertHitl: vi.fn(),
++    updateHitlStatus: vi.fn(),
++    getHitlById: vi.fn(),
++    getPendingHitl: vi.fn().mockReturnValue([]),
++    log: vi.fn(),
++  } as unknown as import('../src/audit/logger.js').AuditLogger;
++}
++function provider() {
++  return {
++    init: vi.fn().mockResolvedValue(undefined),
++    notify: vi.fn().mockResolvedValue(undefined),
++    updateApprovalStatus: vi.fn().mockResolvedValue(undefined),
++    stop: vi.fn().mockResolvedValue(undefined),
++  };
++}
++const engine = (timeout = 60_000) =>
++  new HitlEngine(audit(), provider(), timeout, { maxGrantDurationMs: 10 * 365 * 24 * 60 * 60_000 });
++
++function subject(extra: Partial<ApprovalSubject> = {}): ApprovalSubject {
++  const tool = extra.tool ?? 'tv/install';
++  return {
++    agentId: 'agent-a',
++    tool,
++    fingerprint: fingerprintCall(tool, {}),
++    provider: tool.split('/')[0],
++    tier: 'destructive',
++    escalated: false,
++    ...extra,
++  };
++}
++const ask = (e: HitlEngine, s: ApprovalSubject) =>
++  e.create({ agentId: s.agentId, tool: s.tool, args: {}, kind: 'call', mode: 'sync', subject: s });
++
++function ctx(e: HitlEngine, session = 's1'): ToolCallContext {
++  return {
++    callId: 'call',
++    agentId: 'agent-a',
++    agentConfig: { allow: [], ask: [], deny: [], tool_overrides: {} } as unknown as AgentConfig,
++    toolName: 'tv/install',
++    args: {},
++    meta: { policyAsk: true, downstreamSessionId: session },
++    deps: {
++      registry: { toolTier: () => 'destructive' } as any,
++      allowlist: {} as any,
++      hitlEngine: e,
++      hitlBatcher: { add: vi.fn(), remove: vi.fn() } as any,
++      auditLogger: { log: vi.fn() } as any,
++      securityConfig: { blocked_hosts: [], allowed_local: [] },
++    },
++    startedAt: Date.now(),
++  } as unknown as ToolCallContext;
++}
++
++describe('Warden: blocks (deny grants)', () => {
++  it('denies the request and blocks the same tool afterwards', async () => {
++    const e = engine();
++    const s = subject();
++    const req = ask(e, s);
++    const out = e.denyWithGrant(req.id, { scope: 'tool', durationMs: 15 * 60_000 });
++    expect(await req.result).toBe('denied');
++    expect(out?.grant.effect).toBe('deny');
++    expect(e.findDenyGrant(s)?.id).toBe(out?.grant.id);
++    // A block is never an allow.
++    expect(e.findGrant(s)).toBeUndefined();
++    expect(e.consumeGrant(s)).toBeUndefined();
++    expect(e.findDenyGrant(subject({ tool: 'tv/uninstall' }))).toBeUndefined();
++  });
++
++  it('also denies other pending calls the block covers', async () => {
++    const e = engine();
++    const a = ask(e, subject());
++    const b = ask(e, subject());
++    const out = e.denyWithGrant(a.id, { scope: 'tool' });
++    expect(out?.denied).toHaveLength(2);
++    expect(await b.result).toBe('denied');
++  });
++
++  it('a session-only block stays in its session', () => {
++    const e = engine();
++    const s1 = subject({ sessionId: 's1' });
++    e.denyWithGrant(ask(e, s1).id, { scope: 'tool', sessionOnly: true });
++    expect(e.findDenyGrant(s1)).toBeDefined();
++    expect(e.findDenyGrant(subject({ sessionId: 's2' }))).toBeUndefined();
++  });
++
++  it('covers escalated calls, which allows never widen to', () => {
++    const e = engine();
++    e.createOperatorGrant({ agentId: 'agent-a', scope: { kind: 'provider', provider: 'tv' }, effect: 'deny' });
++    expect(e.findDenyGrant(subject({ escalated: true }))).toBeDefined();
++  });
++
++  it('refuses a use limit on a block', () => {
++    const e = engine();
++    expect(() =>
++      e.createOperatorGrant({ agentId: 'agent-a', scope: { kind: 'tool', tool: 'tv/install' }, effect: 'deny', maxUses: 2 })
++    ).toThrow(GrantSpecError);
++  });
++
++  it('gate: a block answers at once, without asking', async () => {
++    const e = engine();
++    e.createOperatorGrant({ agentId: 'agent-a', scope: { kind: 'tool', tool: 'tv/install' }, durationMs: 15 * 60_000, effect: 'deny' });
++    const next = vi.fn();
++    const res = await hitlGateMiddleware()(ctx(e), next);
++    expect(res.text).toMatch(/^Blocked by the operator until /);
++    expect(next).not.toHaveBeenCalled();
++    expect(e.getPending()).toHaveLength(0);
++  });
++
++  it('gate: "never" says so', async () => {
++    const e = engine();
++    e.createOperatorGrant({
++      agentId: 'agent-a',
++      scope: { kind: 'tool', tool: 'tv/install' },
++      durationMs: 10 * 365 * 24 * 60 * 60_000,
++      effect: 'deny',
++    });
++    const res = await hitlGateMiddleware()(ctx(e), vi.fn());
++    expect(res.text).toMatch(/not allowed in these circumstances/);
++  });
++
++  it('gate: a block wins a tie with an allow of the same reach', async () => {
++    const e = engine();
++    e.createOperatorGrant({ agentId: 'agent-a', scope: { kind: 'tool', tool: 'tv/install' } });
++    e.createOperatorGrant({ agentId: 'agent-a', scope: { kind: 'tool', tool: 'tv/install' }, effect: 'deny' });
++    const next = vi.fn();
++    const res = await hitlGateMiddleware()(ctx(e), next);
++    expect(res.text).toMatch(/^Blocked/);
++    expect(next).not.toHaveBeenCalled();
++  });
++
++  it('gate: a strictly narrower allow beats a broad block', async () => {
++    const e = engine();
++    e.createOperatorGrant({ agentId: 'agent-a', scope: { kind: 'provider', provider: 'tv' }, effect: 'deny' });
++    e.createOperatorGrant({ agentId: 'agent-a', scope: { kind: 'tool', tool: 'tv/install' } });
++    const ok = { result: { content: [] }, text: 'ok' };
++    const next = vi.fn().mockResolvedValue(ok);
++    await expect(hitlGateMiddleware()(ctx(e), next)).resolves.toBe(ok);
++  });
++
++  it('keeps the effect across a restart', () => {
++    const rows: ApprovalGrantEntry[] = [];
++    const persistence = {
++      insertGrant: (r: ApprovalGrantEntry) => rows.push(r),
++      getActiveGrants: () => rows,
++    };
++    const first = new GrantStore(persistence);
++    first.create({
++      agentId: 'agent-a',
++      scope: { kind: 'tool', tool: 'tv/install' },
++      source: 'operator',
++      expiresAt: new Date(Date.now() + 60_000).toISOString(),
++      effect: 'deny',
++    });
++    const second = new GrantStore(persistence);
++    second.load();
++    const [g] = second.list();
++    expect(g.effect).toBe('deny');
++    expect(g.scope).toEqual({ kind: 'tool', tool: 'tv/install' });
++    expect(second.findDeny(subject())).toBeDefined();
++  });
++});
+-- 
+2.56.1
+

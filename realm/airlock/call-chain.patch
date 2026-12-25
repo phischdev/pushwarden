@@ -1,0 +1,821 @@
+From c1b574f9cb9dbd4bda93268496e72ff7b6900449 Mon Sep 17 00:00:00 2001
+From: warden <warden@localhost>
+Date: Tue, 22 Dec 2026 17:02:48 +0100
+Subject: [PATCH 6/6] Warden: call chains, every follow-up call linked to the
+ call that caused it
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Every call Airlock hands to a provider carries a W3C traceparent in _meta (MCP SEP-414); one trace id per chain, a fresh parent id per call. A call that comes back with it is linked to its cause (audit columns caused_by and trace_id, on every row from received on; GET /audit?trace_id=…, ?caused_by=…) when the cause is still running at a provider and the follow-up comes from that provider own agent (providers.<p>.callback_agent, else approval_receipt.agent). Otherwise it starts a chain of its own and runs as before. The link grants nothing: rights stay with the calling agent, and receipts stay a separate secret, because a traceparent is meant to travel (tracing exporters, HTTP headers). A traceparent the agent sends is replaced, never forwarded. A pending request shows its chain too (trace_id; for a follow-up caused_by and caused_by_path, the calls before it as {agent, tool}), for display only.
+---
+ schema.json                      |  12 +++
+ src/audit/api.ts                 |  23 +++++-
+ src/audit/db.ts                  |  45 ++++++++++-
+ src/audit/logger.ts              |   9 ++-
+ src/backend/mcp-adapter.ts       |  11 +++
+ src/backend/types.ts             |   2 +
+ src/config/schema.ts             |   4 +
+ src/hitl/chain.ts                | 126 +++++++++++++++++++++++++++++++
+ src/hitl/engine.ts               |  21 ++++++
+ src/hitl/grants.ts               |   6 ++
+ src/middleware/core/execute.ts   |  11 +++
+ src/middleware/core/hitl-gate.ts |   4 +
+ src/registry/registry.ts         |   8 +-
+ src/tools/api.ts                 |   4 +
+ src/transport/agent-server.ts    |  14 +++-
+ test/agent-server.test.ts        |   1 +
+ test/warden-audit-page.test.ts   |   2 +
+ test/warden-call-chain.test.ts   |  71 +++++++++++++++++
+ test/warden-receipts.test.ts     |   9 ++-
+ 19 files changed, 369 insertions(+), 14 deletions(-)
+ create mode 100644 src/hitl/chain.ts
+ create mode 100644 test/warden-call-chain.test.ts
+
+diff --git a/schema.json b/schema.json
+index d7b71d3..14c0eaa 100644
+--- a/schema.json
++++ b/schema.json
+@@ -146,6 +146,10 @@
+                       "tools"
+                     ],
+                     "additionalProperties": false
++                  },
++                  "callback_agent": {
++                    "type": "string",
++                    "minLength": 1
+                   }
+                 },
+                 "required": [
+@@ -250,6 +254,10 @@
+                       "tools"
+                     ],
+                     "additionalProperties": false
++                  },
++                  "callback_agent": {
++                    "type": "string",
++                    "minLength": 1
+                   }
+                 },
+                 "required": [
+@@ -436,6 +444,10 @@
+                       "tools"
+                     ],
+                     "additionalProperties": false
++                  },
++                  "callback_agent": {
++                    "type": "string",
++                    "minLength": 1
+                   }
+                 },
+                 "required": [
+diff --git a/src/audit/api.ts b/src/audit/api.ts
+index 833b957..9135ff0 100644
+--- a/src/audit/api.ts
++++ b/src/audit/api.ts
+@@ -5,10 +5,22 @@ import { checkRequestSecurity, type RequestSecurityOptions } from '../security/r
+ const MAX_REQUEST_IDS = 200;
+ 
+ /** Warden-Patch: `?before=<id>` (keyset paging) and `?request_id=<id>[,<id>…]` (rows of these calls), and the same with `covered_by`. */
+-export function parsePage(
+-  query: Record<string, unknown>
+-): { before?: number; requestIds?: string[]; coveredBy?: string[] } | { error: string } {
+-  const out: { before?: number; requestIds?: string[]; coveredBy?: string[] } = {};
++export function parsePage(query: Record<string, unknown>):
++  | {
++      before?: number;
++      requestIds?: string[];
++      coveredBy?: string[];
++      causedBy?: string[];
++      traceIds?: string[];
++    }
++  | { error: string } {
++  const out: {
++    before?: number;
++    requestIds?: string[];
++    coveredBy?: string[];
++    causedBy?: string[];
++    traceIds?: string[];
++  } = {};
+   if (query.before !== undefined) {
+     const before =
+       typeof query.before === 'string' && /^\d+$/.test(query.before) ? +query.before : 0;
+@@ -20,6 +32,9 @@ export function parsePage(
+   for (const [param, key] of [
+     ['request_id', 'requestIds'],
+     ['covered_by', 'coveredBy'],
++    // Warden-Patch: call chains (hitl/chain.ts)
++    ['caused_by', 'causedBy'],
++    ['trace_id', 'traceIds'],
+   ] as const) {
+     const value = query[param];
+     if (value === undefined) continue;
+diff --git a/src/audit/db.ts b/src/audit/db.ts
+index a3f0547..5459062 100644
+--- a/src/audit/db.ts
++++ b/src/audit/db.ts
+@@ -23,6 +23,10 @@ export interface AuditEntry {
+    * hitl/receipts.ts). On the 'dispatched' and the terminal row; a column, so no agent can fake it.
+    */
+   covered_by?: string;
++  /** Warden-Patch: the `request_id` of the call that caused this one (hitl/chain.ts), checked. */
++  caused_by?: string;
++  /** Warden-Patch: one id for a whole chain of calls, also on its first call. */
++  trace_id?: string;
+ }
+ 
+ export interface HitlQueueEntry {
+@@ -172,6 +176,18 @@ export class AuditDb {
+     if (!auditCols.has('covered_by')) {
+       this.db.exec('ALTER TABLE audit_log ADD COLUMN covered_by TEXT');
+     }
++    if (!auditCols.has('caused_by')) {
++      this.db.exec('ALTER TABLE audit_log ADD COLUMN caused_by TEXT');
++    }
++    if (!auditCols.has('trace_id')) {
++      this.db.exec('ALTER TABLE audit_log ADD COLUMN trace_id TEXT');
++    }
++    this.db.exec(
++      'CREATE INDEX IF NOT EXISTS idx_audit_caused_by ON audit_log(caused_by) WHERE caused_by IS NOT NULL'
++    );
++    this.db.exec(
++      'CREATE INDEX IF NOT EXISTS idx_audit_trace_id ON audit_log(trace_id) WHERE trace_id IS NOT NULL'
++    );
+     this.db.exec(
+       'CREATE INDEX IF NOT EXISTS idx_audit_covered_by ON audit_log(covered_by) WHERE covered_by IS NOT NULL'
+     );
+@@ -191,8 +207,8 @@ export class AuditDb {
+   private prepareStatements(): void {
+     this.stmts = {
+       insertAudit: this.db.prepare(`
+-        INSERT INTO audit_log (ts, agent_id, tool, args, result, error, duration_ms, hitl_code, request_id, covered_by)
+-        VALUES (@ts, @agent_id, @tool, @args, @result, @error, @duration_ms, @hitl_code, @request_id, @covered_by)
++        INSERT INTO audit_log (ts, agent_id, tool, args, result, error, duration_ms, hitl_code, request_id, covered_by, caused_by, trace_id)
++        VALUES (@ts, @agent_id, @tool, @args, @result, @error, @duration_ms, @hitl_code, @request_id, @covered_by, @caused_by, @trace_id)
+       `),
+       insertHitl: this.db.prepare(`
+         INSERT INTO hitl_queue (id, code, agent_id, tool, args, status, created_at, meta)
+@@ -289,6 +305,8 @@ export class AuditDb {
+       hitl_code: null,
+       request_id: null,
+       covered_by: null,
++      caused_by: null,
++      trace_id: null,
+       ...entry,
+     });
+   }
+@@ -304,6 +322,10 @@ export class AuditDb {
+     requestIds?: string[];
+     /** Warden-Patch: only rows of calls that one of these calls covers. */
+     coveredBy?: string[];
++    /** Warden-Patch: only rows of calls these calls caused (hitl/chain.ts). */
++    causedBy?: string[];
++    /** Warden-Patch: only rows of these chains. */
++    traceIds?: string[];
+   }): AuditEntry[] {
+     const conditions: string[] = [];
+     const params: Record<string, unknown> = {};
+@@ -339,11 +361,28 @@ export class AuditDb {
+       });
+       conditions.push(`covered_by IN (${names.join(', ')})`);
+     }
++    for (const [list, column] of [
++      [filters.causedBy, 'caused_by'],
++      [filters.traceIds, 'trace_id'],
++    ] as const) {
++      if (!list) continue;
++      const names = list.map((id, i) => {
++        params[`${column}${i}`] = id;
++        return `@${column}${i}`;
++      });
++      conditions.push(`${column} IN (${names.join(', ')})`);
++    }
+ 
+     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+     // Warden-Patch: paging needs a strict order; several rows can share one ts, never an id.
+     const order =
+-      filters.before !== undefined || filters.requestIds || filters.coveredBy ? 'id' : 'ts';
++      filters.before !== undefined ||
++      filters.requestIds ||
++      filters.coveredBy ||
++      filters.causedBy ||
++      filters.traceIds
++        ? 'id'
++        : 'ts';
+     const limit = clampLimit(filters.limit, 100, 10000);
+     params.limit = limit;
+ 
+diff --git a/src/audit/logger.ts b/src/audit/logger.ts
+index 381420d..a07fe01 100644
+--- a/src/audit/logger.ts
++++ b/src/audit/logger.ts
+@@ -3,6 +3,7 @@ import { redactFields } from './redactor.js';
+ import type { ApprovalGrantEntry, AuditEntry, HitlQueueEntry, MobileDeviceEntry } from './db.js';
+ import type { AuditConfig } from '../config/schema.js';
+ import { AIRLOCK_REQUEST_APPROVAL_TOOL } from '../airlock/tools.js';
++import { chainColumns } from '../hitl/chain.js';
+ import { sanitizeToolName } from '../util/tool-name.js';
+ 
+ type AgentAliasMap = Record<string, { tool_overrides?: Record<string, { alias_of?: string }> }>;
+@@ -90,7 +91,13 @@ export class AuditLogger {
+     } catch {
+       // not valid JSON, store as-is
+     }
+-    this.db.insertAudit({ ...entry, args, ts: new Date().toISOString() });
++    // Warden-Patch: every row of a call carries its chain, from 'received' on (hitl/chain.ts).
++    this.db.insertAudit({
++      ...chainColumns(entry.request_id),
++      ...entry,
++      args,
++      ts: new Date().toISOString(),
++    });
+   }
+ 
+   redactArgs(
+diff --git a/src/backend/mcp-adapter.ts b/src/backend/mcp-adapter.ts
+index f2afb3c..8bd3473 100644
+--- a/src/backend/mcp-adapter.ts
++++ b/src/backend/mcp-adapter.ts
+@@ -9,6 +9,7 @@ import type { ClientPool } from '../pool/pool.js';
+ import type { ApprovalReceiptConfig, McpServerConfig } from '../config/schema.js';
+ import { wrapCommandWithSandbox, type ResolvedSandboxConfig } from '../sandbox/index.js';
+ import { APPROVED_CALL_META_KEY, RECEIPT_META_KEY, type ApprovedCall } from '../hitl/receipts.js';
++import { TRACEPARENT_META_KEY } from '../hitl/chain.js';
+ import { childLogger } from '../util/logger.js';
+ import { isRecord } from '../util/is-record.js';
+ import { VERSION } from '../version.js';
+@@ -36,6 +37,8 @@ export const ABORT_SIGNAL_META_KEY = 'abortSignal';
+ /** Warden-Patch: set by the execute middleware only, see hitl/receipts.ts. */
+ export const RECEIPT_ID_META_KEY = 'approvalReceiptId';
+ export const APPROVED_CALL_INTERNAL_META_KEY = 'approvedCall';
++/** Warden-Patch: set by the execute middleware only, see hitl/chain.ts. */
++export const TRACEPARENT_INTERNAL_META_KEY = 'callTraceparent';
+ const OPERATOR_PREVIEW_META_KEY = 'operatorPreview';
+ 
+ type McpRequestMeta = Record<string, unknown>;
+@@ -51,10 +54,13 @@ function mcpRequestMeta(toolCall: ToolCall): McpRequestMeta | undefined {
+   const {
+     [RECEIPT_META_KEY]: _receipt,
+     [APPROVED_CALL_META_KEY]: _approvedCall,
++    // Warden-Patch: an agent never sets the traceparent a provider sees; Airlock does.
++    [TRACEPARENT_META_KEY]: _traceparent,
+     ...existing
+   } = isRecord(meta?.[MCP_REQUEST_META_KEY]) ? meta[MCP_REQUEST_META_KEY] : {};
+   const receiptId = meta?.[RECEIPT_ID_META_KEY] as string | undefined;
+   const approvedCall = meta?.[APPROVED_CALL_INTERNAL_META_KEY] as ApprovedCall | undefined;
++  const traceparent = meta?.[TRACEPARENT_INTERNAL_META_KEY] as string | undefined;
+   // Operator approval previews run in an isolated ephemeral session and must never be
+   // attributed to the requesting agent's durable identity or advance its watermarks.
+   if (meta?.[OPERATOR_PREVIEW_META_KEY] === true) {
+@@ -75,6 +81,7 @@ function mcpRequestMeta(toolCall: ToolCall): McpRequestMeta | undefined {
+     authenticatedAgentId: toolCall.agentId,
+     ...(receiptId ? { [RECEIPT_META_KEY]: receiptId } : {}),
+     ...(approvedCall ? { [APPROVED_CALL_META_KEY]: approvedCall } : {}),
++    ...(traceparent ? { [TRACEPARENT_META_KEY]: traceparent } : {}),
+   };
+ }
+ 
+@@ -110,6 +117,10 @@ export class McpBackendAdapter implements BackendAdapter {
+     return this.serverConfig?.approval_receipt;
+   }
+ 
++  get callbackAgent(): string | undefined {
++    return this.serverConfig?.callback_agent ?? this.serverConfig?.approval_receipt?.agent;
++  }
++
+   async readResource(uri: string): Promise<ReadResourceResult> {
+     if (!this.mcpApps) throw new Error(`Provider ${this.mcpId} does not serve MCP Apps views`);
+     return this.pool.readResource(this.mcpId, uri);
+diff --git a/src/backend/types.ts b/src/backend/types.ts
+index 333f3a6..ffe4ebc 100644
+--- a/src/backend/types.ts
++++ b/src/backend/types.ts
+@@ -6,6 +6,8 @@ export interface BackendAdapter {
+   readonly id: string;
+   /** Warden-Patch: set if this provider gets a receipt with every approved call. */
+   readonly approvalReceipt?: ApprovalReceiptConfig;
++  /** Warden-Patch: the agent this provider calls back as (hitl/chain.ts). */
++  readonly callbackAgent?: string;
+   listTools(): Promise<Tool[]>;
+   call(toolCall: ToolCall): Promise<ToolResult>;
+   stop(): Promise<void>;
+diff --git a/src/config/schema.ts b/src/config/schema.ts
+index b050731..91b1a07 100644
+--- a/src/config/schema.ts
++++ b/src/config/schema.ts
+@@ -114,6 +114,10 @@ export type ApprovalReceiptConfig = z.infer<typeof ApprovalReceiptConfig>;
+ 
+ const ApprovalReceiptFields = {
+   approval_receipt: ApprovalReceiptConfig.optional(),
++  // Warden-Patch: the agent this provider calls back through Airlock as. Its calls that carry the
++  // traceparent of a running call here are linked to it in the audit log (hitl/chain.ts). Defaults
++  // to approval_receipt.agent.
++  callback_agent: z.string().min(1).optional(),
+ };
+ 
+ /**
+diff --git a/src/hitl/chain.ts b/src/hitl/chain.ts
+new file mode 100644
+index 0000000..4e8b690
+--- /dev/null
++++ b/src/hitl/chain.ts
+@@ -0,0 +1,126 @@
++import { randomBytes } from 'crypto';
++
++/**
++ * Warden-Patch: the call chain. Every call Airlock hands to a provider carries a W3C `traceparent`
++ * in `_meta` (MCP SEP-414). A provider that calls back through Airlock sends it along; Airlock then
++ * links the follow-up call to the one that caused it, in the audit log (`caused_by`, `trace_id`).
++ *
++ * The link is checked, not taken on trust: the earlier call must still be running at a provider,
++ * and the follow-up must come from that provider's own agent. It grants nothing: the follow-up is
++ * decided with its own agent's rights, and receipts (receipts.ts) stay a separate secret, because a
++ * traceparent is meant to travel far (tracing exporters, HTTP headers).
++ */
++
++/** `_meta` key, unprefixed by convention (SEP-414). */
++export const TRACEPARENT_META_KEY = 'traceparent';
++
++const TRACEPARENT = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
++
++/** One call of a chain, as an approval UI shows it: who called which tool (provider name). */
++export interface ChainStep {
++  agent: string;
++  tool: string;
++}
++
++/** A call's place in its chain. `path`: the calls before it, the first one first. */
++export interface CallChain {
++  trace_id: string;
++  caused_by?: string;
++  path: ChainStep[];
++}
++
++interface Running {
++  callId: string;
++  traceId: string;
++  /** The chain up to and including this call. */
++  path: ChainStep[];
++  /** The agent that may call back for this provider, if any. */
++  callbackAgent?: string;
++  signal?: AbortSignal;
++}
++
++/** Calls being executed at a provider, by the parent id Airlock gave them. */
++const running = new Map<string, Running>();
++/** Chain of each call from 'received' until its last audit row. */
++const chains = new Map<string, CallChain>();
++
++const hex = (bytes: number) => randomBytes(bytes).toString('hex');
++
++/**
++ * Where a call that just arrived belongs. `meta` is the `_meta` its agent sent. Without a valid,
++ * checked link it starts a chain of its own.
++ */
++export function linkCall(callId: string, agentId: string, meta: unknown): void {
++  const parent = findParent(agentId, meta);
++  chains.set(
++    callId,
++    parent
++      ? { trace_id: parent.traceId, caused_by: parent.callId, path: parent.path }
++      : { trace_id: hex(16), path: [] }
++  );
++}
++
++function findParent(agentId: string, meta: unknown): Running | undefined {
++  const value =
++    meta && typeof meta === 'object'
++      ? (meta as Record<string, unknown>)[TRACEPARENT_META_KEY]
++      : undefined;
++  const m = typeof value === 'string' ? TRACEPARENT.exec(value) : null;
++  if (!m) return undefined;
++  const [, traceId, parentId] = m;
++  const live = (r: Running | undefined) =>
++    r && r.traceId === traceId && r.callbackAgent === agentId && !r.signal?.aborted ? r : undefined;
++  // The exact call; else, if the provider started spans of its own, the one call of this trace
++  // that is running at a provider of this agent.
++  const exact = live(running.get(parentId));
++  if (exact) return exact;
++  const inTrace = [...running.values()].filter((r) => live(r));
++  return inTrace.length === 1 ? inTrace[0] : undefined;
++}
++
++/** A call's place in its chain, if it is known. */
++export function chainOf(callId: string | undefined): CallChain | undefined {
++  return callId === undefined ? undefined : chains.get(callId);
++}
++
++/** The chain columns of a call's audit rows. */
++export function chainColumns(
++  callId: string | undefined
++): { trace_id: string; caused_by?: string } | undefined {
++  const c = chainOf(callId);
++  return c && { trace_id: c.trace_id, ...(c.caused_by ? { caused_by: c.caused_by } : {}) };
++}
++
++/** After the last audit row of a call. */
++export function forgetCall(callId: string): void {
++  chains.delete(callId);
++}
++
++/**
++ * The call is handed to a provider now: its traceparent, and `end` for when it is over, however
++ * it ended.
++ */
++export function dispatchCall(
++  callId: string,
++  step: ChainStep,
++  callbackAgent: string | undefined,
++  signal?: AbortSignal
++): { traceparent: string; end: () => void } {
++  const chain = chains.get(callId);
++  const traceId = chain?.trace_id ?? hex(16);
++  const parentId = hex(8);
++  running.set(parentId, {
++    callId,
++    traceId,
++    path: [...(chain?.path ?? []), step],
++    ...(callbackAgent ? { callbackAgent } : {}),
++    ...(signal ? { signal } : {}),
++  });
++  return { traceparent: `00-${traceId}-${parentId}-01`, end: () => void running.delete(parentId) };
++}
++
++/** For tests. */
++export function resetChains(): void {
++  running.clear();
++  chains.clear();
++}
+diff --git a/src/hitl/engine.ts b/src/hitl/engine.ts
+index 4145073..578592c 100644
+--- a/src/hitl/engine.ts
++++ b/src/hitl/engine.ts
+@@ -22,6 +22,7 @@ import {
+   type WhatNode,
+ } from './rules.js';
+ import { childLogger } from '../util/logger.js';
++import type { CallChain, ChainStep } from './chain.js';
+ 
+ const log = childLogger('hitl-engine');
+ 
+@@ -451,6 +452,8 @@ export class HitlEngine implements ApprovalApi {
+           ? { tier: r.subject.tier, provider: r.subject.provider, escalated: r.subject.escalated }
+           : {}),
+         ...(r.subject?.sessionLabel ? { session: r.subject.sessionLabel } : {}),
++        // Warden-Patch: who caused this call, so it can be shown without another lookup.
++        ...chainFields(r.subject?.chain),
+         // Warden-Patch: no allow broader than this call, see ApprovalSubject.
+         ...(r.subject?.exactOnly ? { exactOnly: true } : {}),
+         // Warden-Patch: what a session node of a rule has to name.
+@@ -1056,6 +1059,7 @@ export class HitlEngine implements ApprovalApi {
+           }
+         : {}),
+       ...(req.subject?.sessionLabel ? { session: req.subject.sessionLabel } : {}),
++      ...chainFields(req.subject?.chain),
+       ...(req.escalationReason ? { escalationReason: req.escalationReason } : {}),
+       ...(req.plan ? { plan: req.plan } : {}),
+       ...(grantOptions.length > 0 ? { grantOptions } : {}),
+@@ -1196,3 +1200,20 @@ function stripStoredContext(args: Record<string, unknown>): Record<string, unkno
+   const { _airlock: _ignored, ...cleanArgs } = args;
+   return cleanArgs;
+ }
++
++/**
++ * Warden-Patch: a request's chain for approval UIs (hitl/chain.ts): `trace_id`, and for a follow-up
++ * call `caused_by` (the causing call's request_id) and `caused_by_path` (the calls before it, the
++ * first one first, each `{ agent, tool }`). Display only; nothing is decided by it.
++ */
++function chainFields(chain: CallChain | undefined): {
++  trace_id?: string;
++  caused_by?: string;
++  caused_by_path?: ChainStep[];
++} {
++  if (!chain) return {};
++  return {
++    trace_id: chain.trace_id,
++    ...(chain.caused_by ? { caused_by: chain.caused_by, caused_by_path: chain.path } : {}),
++  };
++}
+diff --git a/src/hitl/grants.ts b/src/hitl/grants.ts
+index a428cfa..f87d3c9 100644
+--- a/src/hitl/grants.ts
++++ b/src/hitl/grants.ts
+@@ -1,6 +1,7 @@
+ import { createHash } from 'crypto';
+ import type { ApprovalGrantEntry } from '../audit/db.js';
+ import { generateId } from '../util/id.js';
++import type { CallChain } from './chain.js';
+ import { stableStringify } from '../util/stable-json.js';
+ import { childLogger } from '../util/logger.js';
+ import {
+@@ -96,6 +97,11 @@ export interface ApprovalSubject {
+    * header or `?session=`). Claimed by the agent, shown to the approver, never used for matching.
+    */
+   sessionLabel?: string;
++  /**
++   * Warden-Patch: the call chain this call is part of (hitl/chain.ts). Shown to the approver, never
++   * used for matching: the call is decided with its own agent's rights.
++   */
++  chain?: CallChain;
+   /**
+    * True when something other than the allowlist demanded approval (a detector, command policy,
+    * exec policy). Broad grants never cover escalated calls; only an exact `call` grant does,
+diff --git a/src/middleware/core/execute.ts b/src/middleware/core/execute.ts
+index 05944d3..a730501 100644
+--- a/src/middleware/core/execute.ts
++++ b/src/middleware/core/execute.ts
+@@ -6,7 +6,9 @@ import {
+   ABORT_SIGNAL_META_KEY,
+   APPROVED_CALL_INTERNAL_META_KEY,
+   RECEIPT_ID_META_KEY,
++  TRACEPARENT_INTERNAL_META_KEY,
+ } from '../../backend/mcp-adapter.js';
++import { dispatchCall } from '../../hitl/chain.js';
+ import { RECEIPT_META_KEY, issueReceipt, redeemReceipt } from '../../hitl/receipts.js';
+ import { isRecord } from '../../util/is-record.js';
+ import { resolveLimits } from '../../transport/session-limiter.js';
+@@ -96,6 +98,13 @@ export function executeMiddleware(): Middleware {
+     executing.set(ctx.agentId, inFlight + 1);
+     markDispatched(ctx);
+     const receipts = handleReceipts(ctx);
++    // Warden-Patch: the traceparent this provider gets, so its calls back can be linked to this one.
++    const dispatch = dispatchCall(
++      ctx.callId,
++      { agent: ctx.agentId, tool: ctx.toolName },
++      ctx.deps.registry.receiptTarget?.(ctx.toolName, ctx.agentId)?.callbackAgent,
++      ctx.signal
++    );
+ 
+     // Last checkpoint before handing off to the downstream. If the downstream hangs, THIS is the
+     // final row for the request_id — a 'dispatched' with no matching terminal row means the call is
+@@ -119,6 +128,7 @@ export function executeMiddleware(): Middleware {
+           {
+             ...ctx.meta,
+             ...receipts.meta,
++            [TRACEPARENT_INTERNAL_META_KEY]: dispatch.traceparent,
+             ...(ctx.signal ? { [ABORT_SIGNAL_META_KEY]: ctx.signal } : {}),
+           }
+         ),
+@@ -159,6 +169,7 @@ export function executeMiddleware(): Middleware {
+       throw new ProtocolError(ProtocolErrorCode.InternalError, error);
+     } finally {
+       receipts.close();
++      dispatch.end();
+       const n = (executing.get(ctx.agentId) ?? 1) - 1;
+       if (n <= 0) executing.delete(ctx.agentId);
+       else executing.set(ctx.agentId, n);
+diff --git a/src/middleware/core/hitl-gate.ts b/src/middleware/core/hitl-gate.ts
+index c9c1d92..9a19bf8 100644
+--- a/src/middleware/core/hitl-gate.ts
++++ b/src/middleware/core/hitl-gate.ts
+@@ -9,6 +9,7 @@ import {
+   type UploadFingerprintBinding,
+ } from '../../uploads/resolve.js';
+ import { providerIdForTool } from '../../util/tool-name.js';
++import { chainOf } from '../../hitl/chain.js';
+ 
+ const MAX_ESCALATION_REASON_LENGTH = 240;
+ 
+@@ -55,6 +56,7 @@ export function approvalSubjectFor(ctx: ToolCallContext): ApprovalSubject {
+     uploadBindings && uploadBindings.length > 0
+       ? fingerprintCallWithUploads(ctx.toolName, ctx.args, uploadBindings)
+       : fingerprintCall(ctx.toolName, ctx.args);
++  const chain = chainOf(ctx.callId);
+   const detectorEscalated = Boolean(
+     ctx.meta.detectorEscalated === true && uploadBindings && uploadBindings.length > 0
+   );
+@@ -71,6 +73,8 @@ export function approvalSubjectFor(ctx: ToolCallContext): ApprovalSubject {
+       ? { exactOnly: true }
+       : {}),
+     ...(detectorEscalated ? { detectorEscalated: true } : {}),
++    // Warden-Patch: shown only, never matched (hitl/chain.ts).
++    ...(chain ? { chain } : {}),
+   };
+ }
+ 
+diff --git a/src/registry/registry.ts b/src/registry/registry.ts
+index ce623dd..a0d8c69 100644
+--- a/src/registry/registry.ts
++++ b/src/registry/registry.ts
+@@ -307,13 +307,17 @@ export class ToolRegistry {
+   receiptTarget(
+     namespacedName: string,
+     agentId: string
+-  ): { tool: string; receipt?: ApprovalReceiptConfig } {
++  ): { tool: string; receipt?: ApprovalReceiptConfig; callbackAgent?: string } {
+     const tool = this.resolveToolName(namespacedName, agentId);
+     const adapter = this.adapters.find((a) => {
+       const prefix = getAdapterPrefix(a);
+       return prefix && tool.startsWith(prefix);
+     });
+-    return { tool, ...(adapter?.approvalReceipt ? { receipt: adapter.approvalReceipt } : {}) };
++    return {
++      tool,
++      ...(adapter?.approvalReceipt ? { receipt: adapter.approvalReceipt } : {}),
++      ...(adapter?.callbackAgent ? { callbackAgent: adapter.callbackAgent } : {}),
++    };
+   }
+ 
+   /**
+diff --git a/src/tools/api.ts b/src/tools/api.ts
+index 868ae11..e827fee 100644
+--- a/src/tools/api.ts
++++ b/src/tools/api.ts
+@@ -7,6 +7,7 @@ import { isAppOnlyTool } from '../mcp-apps/ui.js';
+ import { generateId } from '../util/id.js';
+ import { childLogger } from '../util/logger.js';
+ import { sanitizeToolName } from '../util/tool-name.js';
++import { forgetCall, linkCall } from '../hitl/chain.js';
+ import {
+   checkAgentBearerAuth,
+   checkBearerAuth,
+@@ -206,6 +207,8 @@ export async function toolsApiPlugin(app: FastifyInstance, opts: ToolsApiOpts):
+     };
+ 
+     // Lifecycle audit: request entered the pipeline (see agent-server for the rationale).
++    // Warden-Patch: a REST call carries no _meta, so it starts a chain of its own (hitl/chain.ts).
++    linkCall(ctx.callId, agentId, undefined);
+     ctx.deps.auditLogger.log({
+       agent_id: ctx.agentId,
+       request_id: ctx.callId,
+@@ -245,6 +248,7 @@ export async function toolsApiPlugin(app: FastifyInstance, opts: ToolsApiOpts):
+         metadata: { duration_ms },
+       });
+     } finally {
++      forgetCall(ctx.callId);
+       shutdownAc.signal.removeEventListener('abort', abort);
+       request.raw.off('aborted', abort);
+       reply.raw.off('close', abort);
+diff --git a/src/transport/agent-server.ts b/src/transport/agent-server.ts
+index 6430fb5..593e2a8 100644
+--- a/src/transport/agent-server.ts
++++ b/src/transport/agent-server.ts
+@@ -26,6 +26,7 @@ import {
+ } from '../events/protocol.js';
+ import { generateId } from '../util/id.js';
+ import { sanitizeToolName } from '../util/tool-name.js';
++import { forgetCall, linkCall } from '../hitl/chain.js';
+ import { childLogger } from '../util/logger.js';
+ import { VERSION } from '../version.js';
+ import { isRecord } from '../util/is-record.js';
+@@ -287,6 +288,8 @@ export function createAgentServer(deps: AgentServerDeps): Server {
+ 
+     // Lifecycle audit: the request has entered the pipeline. Emitted BEFORE any middleware so even
+     // a call that is denied/parked/hung has a 'received' row; the terminal row shares its request_id.
++    // Warden-Patch: link it to the call that caused it, if that is proven (hitl/chain.ts).
++    linkCall(ctx.callId, agentId, requestMeta);
+     ctx.deps.auditLogger.log({
+       agent_id: ctx.agentId,
+       request_id: ctx.callId,
+@@ -295,9 +298,14 @@ export function createAgentServer(deps: AgentServerDeps): Server {
+       result: 'received',
+     });
+ 
+-    const response = await chain(ctx, () => {
+-      throw new Error('Middleware chain did not terminate — missing execute middleware');
+-    });
++    let response: Awaited<ReturnType<typeof chain>>;
++    try {
++      response = await chain(ctx, () => {
++        throw new Error('Middleware chain did not terminate — missing execute middleware');
++      });
++    } finally {
++      forgetCall(ctx.callId);
++    }
+ 
+     // Pass through downstream MCP response shape (content, structuredContent, isError)
+     // if the result looks like a CallToolResult — with its text replaced when a response
+diff --git a/test/agent-server.test.ts b/test/agent-server.test.ts
+index e21374b..8961594 100644
+--- a/test/agent-server.test.ts
++++ b/test/agent-server.test.ts
+@@ -156,6 +156,7 @@ describe('call_tool — allowlist enforcement', () => {
+       mcpRequestMeta: { progressToken: 'progress-1' },
+       downstreamSessionId: 'session-agent-1',
+       abortSignal: expect.any(AbortSignal), // Warden-Patch
++      callTraceparent: expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/), // Warden-Patch
+     });
+   });
+ 
+diff --git a/test/warden-audit-page.test.ts b/test/warden-audit-page.test.ts
+index 7e42b35..9b0038a 100644
+--- a/test/warden-audit-page.test.ts
++++ b/test/warden-audit-page.test.ts
+@@ -126,6 +126,7 @@ describe('Warden: audit paging', () => {
+     expect(Object.keys(res.body[0]).sort()).toEqual([
+       'agent_id',
+       'args',
++      'caused_by', // Warden-Patch: call chains
+       'covered_by',
+       'duration_ms',
+       'error',
+@@ -134,6 +135,7 @@ describe('Warden: audit paging', () => {
+       'request_id',
+       'result',
+       'tool',
++      'trace_id',
+       'ts',
+     ]);
+     expect(await get('?limit=2')).toMatchObject({ status: 200 });
+diff --git a/test/warden-call-chain.test.ts b/test/warden-call-chain.test.ts
+new file mode 100644
+index 0000000..7a93f72
+--- /dev/null
++++ b/test/warden-call-chain.test.ts
+@@ -0,0 +1,71 @@
++import { beforeEach, describe, expect, it } from 'vitest';
++import { chainOf, dispatchCall, forgetCall, linkCall, resetChains } from '../src/hitl/chain.js';
++
++// Warden-Patch: call chains over W3C traceparent (MCP SEP-414), checked by Airlock.
++const meta = (traceparent: string) => ({ traceparent });
++const traceOf = (tp: string) => tp.split('-')[1];
++const parentOf = (tp: string) => tp.split('-')[2];
++
++describe('call chain', () => {
++  beforeEach(() => resetChains());
++
++  it('gives every dispatched call a W3C traceparent in the trace of its chain', () => {
++    linkCall('a', 'agent-a', undefined);
++    const d = dispatchCall('a', { agent: 'ag-a', tool: 'p/t-a' }, 'login');
++    expect(d.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
++    expect(traceOf(d.traceparent)).toBe(chainOf('a')!.trace_id);
++  });
++
++  it('links a call back from the provider agent while the call runs, over several steps', () => {
++    linkCall('a', 'agent-a', undefined);
++    const d = dispatchCall('a', { agent: 'ag-a', tool: 'p/t-a' }, 'login');
++    linkCall('b', 'login', meta(d.traceparent));
++    expect(chainOf('b')).toMatchObject({ trace_id: chainOf('a')!.trace_id, caused_by: 'a' });
++    const d2 = dispatchCall('b', { agent: 'ag-b', tool: 'p/t-b' }, 'store');
++    linkCall('c', 'store', meta(d2.traceparent));
++    expect(chainOf('c')).toMatchObject({ trace_id: chainOf('a')!.trace_id, caused_by: 'b' });
++    expect(chainOf('c')!.path).toEqual([
++      { agent: 'ag-a', tool: 'p/t-a' },
++      { agent: 'ag-b', tool: 'p/t-b' },
++    ]);
++    expect(chainOf('a')!.path).toEqual([]);
++  });
++
++  it('links nothing for another agent, an ended or aborted call, or a broken value', () => {
++    linkCall('a', 'agent-a', undefined);
++    const d = dispatchCall('a', { agent: 'ag-a', tool: 'p/t-a' }, 'login');
++    linkCall('x', 'agent-a', meta(d.traceparent));
++    expect(chainOf('x')!.caused_by).toBeUndefined();
++    expect(chainOf('x')!.trace_id).not.toBe(chainOf('a')!.trace_id);
++    linkCall('y', 'login', meta('00-zz-zz-01'));
++    expect(chainOf('y')!.caused_by).toBeUndefined();
++    d.end();
++    linkCall('z', 'login', meta(d.traceparent));
++    expect(chainOf('z')!.caused_by).toBeUndefined();
++    const ac = new AbortController();
++    const d3 = dispatchCall('a', { agent: 'ag-a', tool: 'p/t-a' }, 'login', ac.signal);
++    ac.abort();
++    linkCall('w', 'login', meta(d3.traceparent));
++    expect(chainOf('w')!.caused_by).toBeUndefined();
++  });
++
++  it('accepts a span of the provider in place of ours only when one call of the trace runs there', () => {
++    linkCall('a', 'agent-a', undefined);
++    const d = dispatchCall('a', { agent: 'ag-a', tool: 'p/t-a' }, 'login');
++    const own = `00-${traceOf(d.traceparent)}-${'1'.repeat(16)}-01`;
++    linkCall('b', 'login', meta(own));
++    expect(chainOf('b')!.caused_by).toBe('a');
++    const d2 = dispatchCall('a', { agent: 'ag-a', tool: 'p/t-a' }, 'login');
++    linkCall('c', 'login', meta(own));
++    expect(chainOf('c')!.caused_by).toBeUndefined();
++    linkCall('e', 'login', meta(d2.traceparent));
++    expect(chainOf('e')!.caused_by).toBe('a');
++    expect(parentOf(d.traceparent)).not.toBe(parentOf(d2.traceparent));
++  });
++
++  it('forgets a call after its last row', () => {
++    linkCall('a', 'agent-a', undefined);
++    forgetCall('a');
++    expect(chainOf('a')).toBeUndefined();
++  });
++});
+diff --git a/test/warden-receipts.test.ts b/test/warden-receipts.test.ts
+index 4d8abc1..4a5f7d3 100644
+--- a/test/warden-receipts.test.ts
++++ b/test/warden-receipts.test.ts
+@@ -186,9 +186,16 @@ describe('Warden: approval receipts', () => {
+       [RECEIPT_META_KEY]: 'made-up',
+       [APPROVED_CALL_META_KEY]: { agent: 'agent-a', tool: 'login/login', args: ARGS },
+       other: 1,
++      traceparent: `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`,
+     };
+     await get(forged);
+-    expect(atVault[0]).toEqual({ other: 1, agentId: 'login', authenticatedAgentId: 'login' });
++    expect(atVault[0].traceparent).not.toBe(forged.traceparent); // Warden-Patch: Airlock sets it
++    expect(atVault[0]).toEqual({
++      other: 1,
++      agentId: 'login',
++      authenticatedAgentId: 'login',
++      traceparent: expect.stringMatching(/^00-/), // Warden-Patch: call chains
++    });
+     const seen = vi.fn();
+     duringLogin = async (meta) => seen(meta);
+     await login('allow', { meta: forged });
+-- 
+2.56.1
+

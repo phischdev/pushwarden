@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# ./warden login …: setting up logins for agents (compose/login.yaml, experimental, see login/README.md).
+# The work happens in the warden-login image (login/src/compose/setup.ts, secret-store/vault-cli.ts, compose/bitwarden.ts);
+# this only calls it. Run it through ./warden, which reads login.env.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${WARDEN_BASE_FILES:=compose.yaml}"
+files() {
+  local f="$WARDEN_BASE_FILES:login.yaml:login.agents.yaml"
+  [ "${LOGIN_BACKEND:-file}" != bitwarden ] || f+=:login.bitwarden.yaml
+  # WARDEN_LOGIN_FILES: more files that only make sense with login on (compose/e2e/login.sh)
+  echo "$f${WARDEN_LOGIN_FILES:+:$WARDEN_LOGIN_FILES}"
+}
+dc() { COMPOSE_FILE=$(files) docker compose "$@"; }
+# ./warden again, with the login files decided by login.env alone
+warden() { COMPOSE_FILE=$WARDEN_BASE_FILES ./warden "$@"; }
+need_init() { [ -f login.env ] && [ -f login.agents.yaml ] || { echo "Run ./warden login init first." >&2; exit 1; }; }
+# KEY VALUE into login.env, in place of an older value
+set_env() {
+  local tmp; tmp=$(mktemp login.env.XXXXXX)
+  grep -v "^$1=" login.env > "$tmp" || true
+  printf '%s=%s\n' "$1" "$2" >> "$tmp"; chmod 644 "$tmp"; mv "$tmp" login.env
+  export "$1=$2"
+}
+agents() {
+  dc run --rm -T login-setup agents < login.agents > login.agents.yaml.new
+  mv login.agents.yaml.new login.agents.yaml
+}
+
+case "${1:-}" in
+  init)
+    if [ ! -f login.env ]; then
+      # Docker routes the public addresses of this machine back to the machine itself: the login browser must not use them
+      addresses=$( { ip -o addr show scope global 2> /dev/null | awk '{ sub(/\/.*/, "", $4); print $4 }' || hostname -I 2> /dev/null || true; } \
+        | tr -s ' ' '\n' | grep -v '^$' | paste -sd, - || true)
+      cat > login.env <<EOF
+# Settings for ./warden login. Nothing secret in here.
+LOGIN=off
+# file: entries in an encrypted file (./warden login entry ...); bitwarden: your Bitwarden account (./warden login bitwarden)
+LOGIN_BACKEND=file
+# Public addresses of this machine, comma separated. The login browser may not open them. Check this line.
+LOGIN_SERVER_ADDRESSES=${addresses}
+# First two numbers of the internal login networks (x.y.1.0/24 and x.y.2.0/24). Change them if they clash with yours.
+LOGIN_NET=10.87
+EOF
+      echo "Wrote login.env. Check LOGIN_SERVER_ADDRESSES in it: ${addresses:-(none found)}" >&2
+    fi
+    [ -f login.agents ] || cat > login.agents <<'EOF'
+# Agents whose browser may receive a session: "<agent name in airlock.yaml> <address of its browser>", one per line.
+# Every agent needs an address in a /24 of its own; ./warden login on creates the network warden-login-<agent>.
+# See login/agent-example.yaml for the browser side. Example:
+# my-agent 10.88.1.10
+EOF
+    [ -f login.agents.yaml ] || echo 'services: {}' > login.agents.yaml
+    dc build login-egress login-browser
+    tokens=$(dc run --rm -T login-setup init)
+    (umask 077; touch secrets.env)
+    added=""
+    while IFS= read -r line; do
+      name=${line%%=*}
+      grep -q "^$name=" secrets.env || { printf '%s\n' "$line" >> secrets.env; added+=" $name"; }
+    done <<< "$tokens"
+    echo "Keys and tokens are ready.${added:+ Added to secrets.env:$added.}" >&2
+    echo "Next: merge login/airlock.yaml into airlock.yaml, list the agents' browsers in login.agents, then ./warden login on" >&2 ;;
+
+  on)
+    need_init
+    grep -q 'url: "http://browser-login:8080/mcp"' airlock.yaml && grep -q 'secrets/get' airlock.yaml || {
+      echo "airlock.yaml needs the parts from login/airlock.yaml first." >&2; exit 1; }
+    agents
+    # The agent browser-login gets its token from Warden like every client, once; Warden keeps only the hash
+    if ! dc run --rm -T login-setup has-service-token; then
+      warden token browser-login 2> /dev/null | dc run --rm -T login-setup service-token
+    fi
+    set_env LOGIN on
+    warden apply ;;
+
+  off)
+    need_init
+    set_env LOGIN off
+    warden apply
+    echo "Login is off: its containers are gone, the volumes keep keys and entries. browser-login and secrets in airlock.yaml now lead nowhere; remove them there (providers, tool_groups, agents)." >&2 ;;
+
+  bitwarden)
+    need_init
+    server=${2:-${LOGIN_BITWARDEN_SERVER:-https://vault.bitwarden.com}}
+    [[ "$server" =~ ^https://[a-z0-9.-]+$ ]] || { echo "usage: ./warden login bitwarden [https://vault.bitwarden.com | https://vault.bitwarden.eu | https://<your server>]" >&2; exit 2; }
+    set_env LOGIN_BACKEND bitwarden
+    set_env LOGIN_BITWARDEN_SERVER "$server"
+    set_env LOGIN_BITWARDEN_HOST "${server#https://}"
+    # Contains Bitwarden's CLI (GPL-3.0): built here, never pushed
+    dc build secret-store
+    dc up -d --no-deps store-egress
+    # A running lookup must not see half of the new connection
+    dc stop secret-store > /dev/null 2>&1 || true
+    dc run --rm login-bitwarden
+    if [ "${LOGIN:-off}" = on ]; then warden apply; fi ;;
+
+  entry)
+    need_init
+    [ "${LOGIN_BACKEND:-file}" = file ] || { echo "With Bitwarden, edit entries in Bitwarden. Back to the file vault: LOGIN_BACKEND=file in login.env." >&2; exit 1; }
+    case "${2:-}" in
+      add) dc run --rm -T login-vault add ;;
+      list) dc run --rm -T login-vault list ;;
+      remove) dc run --rm -T login-vault remove "${3:?usage: ./warden login entry remove <name>}" ;;
+      *) echo "usage: ./warden login entry add < item.json | list | remove <name>" >&2; exit 2 ;;
+    esac ;;
+
+  *) echo "usage: ./warden login init | bitwarden [server] | entry add|list|remove | on | off" >&2; exit 2 ;;
+esac

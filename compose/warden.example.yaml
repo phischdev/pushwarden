@@ -1,0 +1,13 @@
+# Three settings of PushWarden itself. Everything else is in airlock.yaml next to it. Apply changes with: ./warden apply
+
+# Public name of the approval app, served over HTTPS. Passkeys are bound to it: changing it later means registering
+# every passkey and every device again.
+domain: warden.example.com
+
+# Who terminates HTTPS:
+#   caddy   the bundled Caddy on ports 80/443, certificate from Let's Encrypt (the domain must point here)
+#   none    something else does, e.g. "tailscale serve" or your own reverse proxy, forwarding to 127.0.0.1:8798
+https: none
+
+# How long a call waits for your answer before it is denied (s, m, h).
+approval_timeout: 30m

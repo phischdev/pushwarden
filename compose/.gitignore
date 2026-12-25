@@ -1,0 +1,12 @@
+/warden.yaml
+/airlock.yaml
+secrets.env
+.env
+.env.new
+.check.log
+login.env
+login.env.*
+login.agents
+login.agents.yaml
+login.agents.yaml.new
+e2e/login-data/

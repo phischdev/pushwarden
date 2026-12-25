@@ -1,0 +1,61 @@
+# secret-store with Bitwarden's official CLI instead of the file vault. ./warden loads it when login.env says
+# LOGIN_BACKEND=bitwarden. The image contains the CLI (GPL-3.0) and is only ever built here, never pulled or published.
+# The CLI gets out through store-egress only, and there only to the Bitwarden server in LOGIN_BITWARDEN_SERVER.
+services:
+  secret-store:
+    image: warden-login-bitwarden
+    build: { context: ../login, target: bitwarden }
+    environment:
+      BACKEND: bitwarden
+      # the CLI's data: the encrypted vault and, in plain text, the API key
+      BW_DATA: /data/bitwarden/data.json
+      HOME: /tmp
+      SESSION_FILE: /session/key
+      https_proxy: http://store-egress:3128
+    volumes: ["login-session:/session:ro"]
+    # every call of the CLI works on its own copy of its data, here
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    mem_limit: 1g
+    # as much as mem_limit: none of it goes to swap
+    memswap_limit: 1g
+    ulimits: { core: 0 }
+    networks: [store-web]
+
+  store-egress:
+    init: true
+    image: warden-login
+    pull_policy: never
+    user: "10019:10019"
+    command: [src/egress/main.ts]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    restart: unless-stopped
+    logging: { driver: json-file, options: { max-size: 5m, max-file: "3" } }
+    mem_limit: 128m
+    pids_limit: 60
+    environment: { PORT: "3128", SERVER_ADDRESSES: "${LOGIN_SERVER_ADDRESSES:-0.0.0.0}", ONLY_HOSTS: "${LOGIN_BITWARDEN_HOST:-vault.bitwarden.com}" }
+    networks: [store-web, store-out]
+
+  # ./warden login bitwarden: asks for API key and master password in the terminal
+  login-bitwarden:
+    profiles: [setup]
+    image: warden-login-bitwarden
+    pull_policy: never
+    entrypoint: ["/usr/local/bin/node", "--disable-warning=ExperimentalWarning", "src/compose/bitwarden.ts"]
+    user: "10016:10016"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    ulimits: { core: 0 }
+    # the CLI shows client_secret while it is typed; no log keeps it
+    logging: { driver: none }
+    environment: { HOME: /tmp, https_proxy: "http://store-egress:3128", BW_SERVER: "${LOGIN_BITWARDEN_SERVER:-https://vault.bitwarden.com}" }
+    volumes: ["login-store:/data", "login-session:/session"]
+    networks: [store-web]
+    depends_on: [store-egress]
+
+networks:
+  store-web: { internal: true }
+  store-out: {}

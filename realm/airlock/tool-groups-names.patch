@@ -1,0 +1,309 @@
+From c9ac3b5508c68db3229d67b5824445035ff6b385 Mon Sep 17 00:00:00 2001
+From: warden <warden@localhost>
+Date: Tue, 22 Dec 2026 15:51:37 +0100
+Subject: [PATCH 4/5] Warden: tool groups name tools for the agent
+ (service_level_tool), provider names stay inside
+
+A tree agent sees every tool of its services as service_level_tool (underscores in the tool name become hyphens), blocked and unsorted ones too, with the reason in the description. It calls by these names only; a provider name is refused, over MCP and over the tools API. Inside, rules, fingerprints, the audit log and receipts keep the provider name, so moving a tool to another level breaks no rule.
+---
+ src/backend/airlock-adapter.ts        |  8 ++-
+ src/registry/registry.ts              | 57 +++++++++++++++++++
+ src/tools/api.ts                      | 23 +++++++-
+ src/transport/agent-server.ts         | 27 +++++++--
+ test/warden-tool-groups-names.test.ts | 81 +++++++++++++++++++++++++++
+ 5 files changed, 186 insertions(+), 10 deletions(-)
+ create mode 100644 test/warden-tool-groups-names.test.ts
+
+diff --git a/src/backend/airlock-adapter.ts b/src/backend/airlock-adapter.ts
+index b0c3b4a..8720407 100644
+--- a/src/backend/airlock-adapter.ts
++++ b/src/backend/airlock-adapter.ts
+@@ -366,9 +366,11 @@ export class AirlockBackendAdapter implements BackendAdapter {
+       ) {
+         return { success: false, error: `calls[${index}].arguments must be an object` };
+       }
+-      const entry = visible.find(
+-        (candidate) =>
+-          candidate.tool.name === tool || sanitizeToolName(candidate.tool.name) === tool
++      // Warden-Patch: a tool-group tool is named only by the name the agent was shown.
++      const entry = visible.find((candidate) =>
++        candidate.wireName !== undefined
++          ? candidate.wireName === tool
++          : candidate.tool.name === tool || sanitizeToolName(candidate.tool.name) === tool
+       );
+       if (!entry || isAirlockTool(entry.tool.name)) {
+         return { success: false, error: `calls[${index}]: tool not available: ${tool}` };
+diff --git a/src/registry/registry.ts b/src/registry/registry.ts
+index 9589d13..ce623dd 100644
+--- a/src/registry/registry.ts
++++ b/src/registry/registry.ts
+@@ -61,6 +61,8 @@ export interface AgentVisibleTool {
+   decision: Exclude<Decision, 'deny'>;
+   providerId: string;
+   resolvedName: string;
++  /** Warden-Patch: for a tool-group tool, the name the agent sends (`tool.name` stays internal). */
++  wireName?: string;
+ }
+ 
+ export class ToolRegistry {
+@@ -177,12 +179,66 @@ export class ToolRegistry {
+     return this.getFilteredWithDecisions(agentId).map((entry) => entry.tool);
+   }
+ 
++  /** Warden-Patch: an agent decided by tool groups (it lists `services`). */
++  isTreeAgent(agentId: string): boolean {
++    return this.allowlist.tree?.isTreeAgent(agentId) ?? false;
++  }
++
++  /**
++   * Warden-Patch: the tools an agent is shown, under the names it calls them by. A tree agent sees
++   * every tool of its services, blocked and unsorted ones too, named from the tree; everything else
++   * as before.
++   */
++  listForAgent(agentId: string): Tool[] {
++    if (!this.isTreeAgent(agentId)) return this.getFiltered(agentId);
++    const tree = this.allowlist.tree;
++    const overrides = this.agents[agentId]?.tool_overrides ?? {};
++    const out: Tool[] = [];
++    for (const t of this.cachedTools) {
++      const placed = tree.view(agentId).byTool.get(t.name);
++      if (!placed) {
++        const decision = this.allowlist.evaluate(agentId, t.name);
++        if (decision !== 'deny') out.push(applyAgentView(t, decision, overrides[t.name]));
++        continue;
++      }
++      if (!placed.name) continue; // shares its name with another tool, see ToolTree.view
++      const detailed = this.allowlist.evaluateDetailed(agentId, t.name);
++      const decision = detailed.decision === 'default-deny' ? 'deny' : detailed.decision;
++      const view = applyAgentView(t, decision === 'deny' ? 'allow' : decision, overrides[t.name]);
++      const refusal =
++        decision === 'deny'
++          ? `Not available: ${detailed.reason ?? 'blocked by the operator'}. `
++          : '';
++      out.push({ ...view, name: placed.name, description: refusal + (view.description ?? '') });
++    }
++    return out;
++  }
++
++  /**
++   * Warden-Patch: the internal name behind a name an agent sent. For a tree agent, only the names it
++   * was shown count; a provider tool's own name is refused (undefined), so the tree cannot be
++   * bypassed. For other agents the name passes through as before.
++   */
++  callTarget(agentId: string, sent: string): string | undefined {
++    if (!this.isTreeAgent(agentId)) return sent;
++    const raw = this.allowlist.tree.view(agentId).byName.get(sent);
++    if (raw) return raw;
++    const other = this.getFiltered(agentId).find(
++      (t) => t.name === sent || t.name.replace(/\//g, '_') === sent
++    );
++    return other && !this.allowlist.tree.place(agentId, other.name) ? other.name : undefined;
++  }
++
+   getFilteredWithDecisions(agentId: string): AgentVisibleTool[] {
+     const agent = this.agents[agentId];
+     const overrides = agent?.tool_overrides ?? {};
++    const treeView = this.isTreeAgent(agentId) ? this.allowlist.tree.view(agentId) : undefined;
+ 
+     const filtered = this.cachedTools
+       .map((t): AgentVisibleTool | undefined => {
++        // Warden-Patch: a tree tool keeps its provider name inside; `wireName` is what the agent sends.
++        const placed = treeView?.byTool.get(t.name);
++        if (placed && !placed.name) return undefined;
+         const decision = this.allowlist.evaluate(agentId, t.name);
+         if (decision === 'deny') return undefined;
+         return {
+@@ -190,6 +246,7 @@ export class ToolRegistry {
+           decision,
+           providerId: providerIdForTool(t.name),
+           resolvedName: t.name,
++          ...(placed ? { wireName: placed.name } : {}),
+         };
+       })
+       .filter((entry): entry is AgentVisibleTool => Boolean(entry));
+diff --git a/src/tools/api.ts b/src/tools/api.ts
+index 74cf586..868ae11 100644
+--- a/src/tools/api.ts
++++ b/src/tools/api.ts
+@@ -77,7 +77,10 @@ export async function toolsApiPlugin(app: FastifyInstance, opts: ToolsApiOpts):
+     }
+     if (!checkAgentAuth(request, reply, deps)) return;
+ 
+-    const tools = deps.registry.getFiltered(agentId).filter((t) => !isAppOnlyTool(t));
++    // Warden-Patch: tool-group names for agents with services.
++    const tools = (
++      deps.registry.listForAgent?.(agentId) ?? deps.registry.getFiltered(agentId)
++    ).filter((t) => !isAppOnlyTool(t));
+     return reply.send({ tools });
+   });
+ 
+@@ -91,7 +94,7 @@ export async function toolsApiPlugin(app: FastifyInstance, opts: ToolsApiOpts):
+       return reply.status(400).send({ error: 'Missing required field: tool' });
+     }
+ 
+-    const { tool, args = {} } = body;
++    const { tool: sent, args = {} } = body;
+     if (!isRecord(args)) {
+       return reply.status(400).send({ error: 'Field "args" must be a JSON object' });
+     }
+@@ -110,6 +113,22 @@ export async function toolsApiPlugin(app: FastifyInstance, opts: ToolsApiOpts):
+     if (!deps) {
+       return reply.status(404).send({ error: `Unknown agent: ${agentId}` });
+     }
++    // Warden-Patch: a tree agent calls by the names it was shown; inside, the provider name counts.
++    const tool = deps.registry.callTarget ? deps.registry.callTarget(agentId, sent) : sent;
++    if (tool === undefined) {
++      deps.auditLogger.log({
++        agent_id: agentId,
++        request_id: generateId(),
++        tool: sent,
++        args: JSON.stringify(args),
++        result: 'denied',
++      });
++      return reply.send({
++        success: false,
++        error: `Tool not available: ${sent}`,
++        metadata: { duration_ms: 0 },
++      });
++    }
+     const visibleTools = deps.registry.getFiltered(agentId);
+     const matchedTool =
+       visibleTools.find((t) => t.name === tool) ??
+diff --git a/src/transport/agent-server.ts b/src/transport/agent-server.ts
+index 9039124..6430fb5 100644
+--- a/src/transport/agent-server.ts
++++ b/src/transport/agent-server.ts
+@@ -153,9 +153,10 @@ export function createAgentServer(deps: AgentServerDeps): Server {
+     // does it. When support is unknown (a 2025 client over stateless HTTP) they pass through: the
+     // host is the one that knows, and every call is policy-checked either way.
+     const hideAppOnly = uiSupport(reqCtx) === false;
+-    const tools = registry
+-      .getFiltered(agentId)
+-      .filter((tool) => !(hideAppOnly && isAppOnlyTool(tool)));
++    // Warden-Patch: tool-group names for agents with services.
++    const tools = (registry.listForAgent?.(agentId) ?? registry.getFiltered(agentId)).filter(
++      (tool) => !(hideAppOnly && isAppOnlyTool(tool))
++    );
+     // outputSchema is not advertised: when a response middleware rewrites a result, its
+     // structuredContent is dropped (see deliveredResult), and clients reject a tool that declares
+     // an outputSchema but returns no structured content.
+@@ -199,11 +200,27 @@ export function createAgentServer(deps: AgentServerDeps): Server {
+     const sanitizedName = request.params.name;
+     // Reverse-map sanitized name back to the internal namespaced name so that
+     // allowlist patterns ("provider/*") and the registry both work correctly.
+-    const allTools = registry.getFiltered(agentId);
++    const allTools = registry.listForAgent?.(agentId) ?? registry.getFiltered(agentId);
+     const match =
+       allTools.find((t) => t.name === sanitizedName) ??
+       allTools.find((t) => sanitizeToolName(t.name) === sanitizedName);
+-    const toolName = match?.name ?? sanitizedName;
++    // Warden-Patch: a tree agent calls by the names it was shown; inside, the provider name counts.
++    const sent = match?.name ?? sanitizedName;
++    const target = registry.callTarget ? registry.callTarget(agentId, sent) : sent;
++    if (target === undefined) {
++      auditLogger.log({
++        agent_id: agentId,
++        request_id: generateId(),
++        tool: sanitizedName,
++        args: JSON.stringify(request.params.arguments ?? {}),
++        result: 'denied',
++      });
++      throw new ProtocolError(
++        ProtocolErrorCode.InvalidRequest,
++        `Tool not available: ${sanitizedName}`
++      );
++    }
++    const toolName = target;
+     // A view-only tool hidden from a host that renders no views is not callable through it either:
+     // the spec has hosts reject such calls, and a host that cannot render views will not.
+     if (match && isAppOnlyTool(match) && uiSupport(reqCtx) === false) {
+diff --git a/test/warden-tool-groups-names.test.ts b/test/warden-tool-groups-names.test.ts
+new file mode 100644
+index 0000000..bf5ff42
+--- /dev/null
++++ b/test/warden-tool-groups-names.test.ts
+@@ -0,0 +1,81 @@
++import { describe, expect, it, vi } from 'vitest';
++import type { Tool } from '@modelcontextprotocol/server';
++import { AllowlistEngine } from '../src/allowlist/engine.js';
++import type { BackendAdapter } from '../src/backend/types.js';
++import { AgentConfig } from '../src/config/schema.js';
++import { ToolRegistry } from '../src/registry/registry.js';
++import { ToolGroupsConfig } from '../src/tool-groups/schema.js';
++
++// Warden-Patch: tool groups, the names an agent sees and calls by.
++const groups = ToolGroupsConfig.parse({
++  tv: {
++    match: 'jungle/tv__*',
++    levels: { read: { tools: ['shot'] }, elevated: { tools: ['install_apk'] } },
++  },
++});
++const agents = {
++  h: AgentConfig.parse({ services: ['tv'], allow: ['tv:read'], deny: ['tv:elevated'] }),
++  old: AgentConfig.parse({ allow: ['jungle/*'] }),
++};
++const tool = (name: string): Tool => ({
++  name,
++  description: 'd',
++  inputSchema: { type: 'object', properties: {} },
++});
++
++async function registry(): Promise<ToolRegistry> {
++  const adapter: BackendAdapter = {
++    id: 'mcp:jungle',
++    listTools: vi
++      .fn()
++      .mockResolvedValue(
++        ['tv__shot', 'tv__install_apk', 'tv__new', 'miro__x'].map((n) => tool(`jungle/${n}`))
++      ),
++    call: vi.fn().mockResolvedValue({ success: true, data: 'ok' }),
++    stop: vi.fn(),
++  } as unknown as BackendAdapter;
++  const r = new ToolRegistry([adapter], new AllowlistEngine(agents, groups), agents);
++  await r.refresh();
++  return r;
++}
++
++describe('tool groups: names', () => {
++  it('shows a tree agent every tool of its services under tree names, blocked and unsorted too', async () => {
++    const list = (await registry()).listForAgent('h');
++    expect(list.map((t) => t.name).sort()).toEqual([
++      'tv_elevated_install-apk',
++      'tv_read_shot',
++      'tv_unsorted_new',
++    ]);
++    expect(list.find((t) => t.name === 'tv_unsorted_new')?.description).toMatch(
++      /^Not available: not sorted/
++    );
++    expect(list.find((t) => t.name === 'tv_elevated_install-apk')?.description).toMatch(
++      /^Not available: blocked/
++    );
++    expect(list.find((t) => t.name === 'tv_read_shot')?.description).toBe('d');
++  });
++
++  it('calls by tree names only, and refuses provider names', async () => {
++    const r = await registry();
++    expect(r.callTarget('h', 'tv_read_shot')).toBe('jungle/tv__shot');
++    expect(r.callTarget('h', 'jungle/tv__shot')).toBeUndefined();
++    expect(r.callTarget('h', 'jungle_tv__shot')).toBeUndefined();
++    expect(r.callTarget('h', 'jungle/miro__x')).toBeUndefined();
++    expect(r.callTarget('h', 'nonsense')).toBeUndefined();
++  });
++
++  it('keeps provider names inside, with the tree name beside them', async () => {
++    const visible = (await registry()).getFilteredWithDecisions('h');
++    expect(visible.map((v) => [v.tool.name, v.wireName, v.decision])).toEqual([
++      ['jungle/tv__shot', 'tv_read_shot', 'allow'],
++    ]);
++  });
++
++  it('leaves agents without services exactly as before', async () => {
++    const r = await registry();
++    expect(r.listForAgent('old').map((t) => t.name)).toHaveLength(4);
++    expect(r.callTarget('old', 'jungle/tv__shot')).toBe('jungle/tv__shot');
++    expect(r.getFilteredWithDecisions('old').every((v) => v.wireName === undefined)).toBe(true);
++  });
++});
+-- 
+2.56.1
+

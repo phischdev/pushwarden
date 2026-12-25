@@ -1,0 +1,152 @@
+package render
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+const two = `{"domain":"localhost","approval_timeout":"30m"}`
+
+func merged(t *testing.T, airlock string) (map[string]any, []string, error) {
+	t.Helper()
+	c, err := parse(doc(t, two))
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := air(t, airlock)
+	if user.get("agents") == nil {
+		put(user, "agents", air(t, "bot: {}"))
+	}
+	if err := c.readAgents(user); err != nil {
+		return nil, nil, err
+	}
+	out, err := c.airlockConfig(user, map[string]string{"bot": "h"}, "geheim")
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]any{}
+	json.Unmarshal(raw, &m)
+	return m, c.airlockNotes(user), nil
+}
+
+func at(m map[string]any, path string) any {
+	var v any = m
+	for _, k := range strings.Split(path, "|") {
+		x, _ := v.(map[string]any)
+		v = x[k]
+	}
+	return v
+}
+
+// Alles, was Warden nicht kennt, kommt unverändert an, auch Künftiges.
+func TestAirlockFilePassesThrough(t *testing.T) {
+	m, _, err := merged(t, `
+providers:
+  github:
+    type: http
+    url: https://api.githubcopilot.com/mcp/
+    oauth: true
+    oauth_callback_port: 18432
+    request_timeout_ms: 120000
+    future_option: { a: [1, 2.5, true, null, 2026-01-01, "x"], 7: seven }
+  Local_Tool: { type: stdio, command: npx, args: [-y, thing], env: { K: "${K}" } }
+approvals:
+  batch_window_ms: 500
+  previews: { "github/merge": { tool: github/get_me } }
+audit: { retention_days: 0, redact_tool_fields: { github/merge: [note] } }
+server: { allowed_origins: [https://x.example] }
+security: { limits: { max_concurrent_calls_per_agent: 3 } }
+tool_groups: { gh: { match: "github/*", read: { tools: [get_me] } } }
+agents: { bot: { services: [gh], groups: [coding] }, mine: { allow: [github/get_me] } }
+profiles: { mine: { ask: ["github/*"] } }
+something_new: { deep: { er: 0x1F } }
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		"providers|github|future_option": `{"7":"seven","a":[1,2.5,true,null,"2026-01-01","x"]}`,
+		"providers|github|oauth":         `true`, "providers|github|request_timeout_ms": `120000`,
+		"providers|Local_Tool|env|K": `"${K}"`,
+		"approvals|batch_window_ms":  `500`, "approvals|previews|github/merge|tool": `"github/get_me"`,
+		"audit|retention_days": `0`, "audit|redact_tool_fields|github/merge": `["note"]`,
+		"server|allowed_origins": `["https://x.example"]`, "security|limits|max_concurrent_calls_per_agent": `3`,
+		"agents|mine|allow": `["github/get_me"]`, "profiles|mine|ask": `["github/*"]`, "something_new|deep|er": `31`,
+		"tool_groups|gh|read|tools": `["get_me"]`, "agents|bot|services": `["gh"]`, "agents|bot|groups": `["coding"]`,
+		// Wardens Teil daneben:
+		"server|management_api|host": `"127.0.0.1"`, "server|auth_required": `true`, "approvals|provider": `[]`, "approvals|timeout_ms": `1800000`,
+		"audit|redact_fields": `[]`, "providers|airlock|enabled": `false`, "agents|bot|inherit_default": `false`,
+		"agents|bot|token_sha256": `"h"`, "agents|mine|inherit_default": `false`,
+		"agents|bot|deny":  `["airlock/request_approval","airlock/await_approval","airlock/ask_user"]`,
+		"agents|mine|deny": `["airlock/request_approval","airlock/await_approval","airlock/ask_user"]`,
+	} {
+		if got, _ := json.Marshal(at(m, path)); string(got) != want {
+			t.Errorf("%s: %s statt %s", path, got, want)
+		}
+	}
+}
+
+func TestFixedValuesAreNotOverwrittenSilently(t *testing.T) {
+	const p = "providers: { github: {} }\n"
+	for in, want := range map[string]string{
+		"server: { port: 80 }":                                       "server.port",
+		"server: { host: 127.0.0.1 }":                                "server.host",
+		"server: { auth_required: false }":                           "server.auth_required",
+		"server: { require_agent_tokens: false }":                    "server.require_agent_tokens",
+		"server: { expose_tools_api: all }":                          "server.expose_tools_api",
+		"server: { expose_management_api: false }":                   "server.expose_management_api",
+		"server: { expose_hook_api: true }":                          "server.expose_hook_api",
+		"server: { management_api: { host: 0.0.0.0 } }":              "server.management_api.host",
+		"server: { management_api: { api_secret: hunter2 } }":        "server.management_api.api_secret",
+		"server: { management_api: { insecure_remote_bind: true } }": "server.management_api.insecure_remote_bind",
+		"approvals: { provider: { type: stdio } }":                   "approvals.provider",
+		"approvals: { timeout_ms: 5 }":                               "approval_timeout in warden.yaml",
+		"approvals: { grants: { max_duration_ms: 5 } }":              "approvals.grants.max_duration_ms",
+		"audit: { db_path: /x }":                                     "audit.db_path",
+		"audit: { redact_fields: [key] }":                            "audit.redact_fields",
+		"server: [1]":                                                "server: expected a map",
+		"agents: { bot: { token: x } }":                              "agents.bot.token: Warden hands out tokens",
+		"agents: { bot: { token_sha256: abc } }":                     "agents.bot.token_sha256: Warden hands out tokens",
+		"agents: { bot: { inherit_default: true } }":                 "agents.bot.inherit_default",
+	} {
+		_, _, err := merged(t, p+in)
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), "geheim") {
+			t.Errorf("%s: %v", in, err)
+		}
+	}
+	if _, _, err := merged(t, "providers: { github: {}, airlock: { type: builtin, enabled: true } }"); err == nil || !strings.Contains(err.Error(), "providers.airlock.enabled") {
+		t.Error(err)
+	}
+	// Dieselben Werte dürfen dastehen.
+	if _, _, err := merged(t, p+"server: { port: 4111, auth_required: true, expose_tools_api: false, management_api: { enabled: true } }\naudit: { redact_fields: [] }\napprovals:\n"); err != nil {
+		t.Error(err)
+	}
+}
+
+// default_profile gilt für keinen Client: Er darf nur, was ihm selbst gegeben ist.
+func TestDefaultProfileReachesNoClient(t *testing.T) {
+	m, _, err := merged(t, "providers: { github: {} }\ndefault_profile: open\nprofiles: { open: { allow: ['*'] } }")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at(m, "agents|bot|inherit_default") != false {
+		t.Error("default_profile gälte auch für den Client")
+	}
+	// Eine Sperre, die schon dasteht, kommt nicht doppelt.
+	m, _, _ = merged(t, "agents: { bot: { deny: [airlock/ask_user, x/y] } }")
+	if got, _ := json.Marshal(at(m, "agents|bot|deny")); string(got) != `["airlock/ask_user","x/y","airlock/request_approval","airlock/await_approval"]` {
+		t.Errorf("%s", got)
+	}
+}
+
+func TestPlainSecretIsOnlyANote(t *testing.T) {
+	_, notes, err := merged(t, "providers: { github: { headers: { Authorization: Bearer hunter2, X-Key: '${K}', Accept: x } } }")
+	if err != nil || len(notes) != 1 || !strings.Contains(notes[0], "providers.github.headers.Authorization") || strings.Contains(notes[0], "hunter2") {
+		t.Error(notes, err)
+	}
+}

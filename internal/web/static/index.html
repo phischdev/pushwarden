@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Warden</title>
+<meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)">
+<!-- Vom Home-Bildschirm als eigene App (ohne Safari-Leisten); Statusleiste dunkle Schrift auf hell, im
+     Dunkelmodus hell auf dunkel (iOS richtet sich nach theme-color). -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Warden">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1 id="title">Warden</h1>
+    <p id="brief" role="status"></p>
+  </div>
+  <button id="halt" class="plain danger" type="button" hidden>Emergency stop</button>
+</header>
+<div id="pending" class="pending" hidden>
+  <section class="card" role="status">
+    <h2 id="pending-title"></h2>
+    <dl id="pending-facts"></dl>
+    <button id="pending-cancel" type="button">Cancel</button>
+  </section>
+</div>
+<p id="announce" class="sr" aria-live="polite"></p>
+<div id="pull" class="pull" aria-hidden="true" hidden></div>
+<main>
+  <section id="login" hidden aria-labelledby="login-title">
+    <h2 id="login-title">Sign in</h2>
+    <p id="login-reason"></p>
+    <button id="login-button" class="primary" type="button">Sign in with passkey</button>
+    <details>
+      <summary>Create a passkey on this device</summary>
+      <div id="login-register"></div>
+    </details>
+  </section>
+  <section id="list" hidden aria-label="Open requests">
+    <div id="later"></div>
+    <div id="notices"></div>
+    <div id="requests"></div>
+    <p id="rest" class="notice" hidden></p>
+    <div id="empty" class="empty" hidden>
+      <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 6l21 8v15c0 14-9 24-21 29C20 53 11 43 11 29V14z"/><path d="M22.5 31.5l7 7 13-14"/></svg>
+      <p class="empty-title">Nothing open</p>
+      <p>New requests show up here on their own.</p>
+    </div>
+    <div id="push"></div>
+  </section>
+  <section id="log" hidden aria-label="Log"></section>
+  <section id="rules" hidden aria-label="Rules"></section>
+  <section id="manage" hidden aria-label="Settings"></section>
+</main>
+<div class="bottom">
+  <div role="status"><button id="message" class="message" type="button" hidden></button></div>
+  <button id="more" class="more" type="button" hidden></button>
+</div>
+<!-- Schwebende Tab-Leiste wie in iOS-Apps: Requests (Start), Log, Rules, Settings. -->
+<nav id="tabs" class="tabs" aria-label="Sections" hidden>
+  <button type="button" data-tab="list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 13.5h4.5l1.5 2.5h5l1.5-2.5h4.5"/><path d="M5.5 5h13l2 8.5V19H3.5v-5.5z"/></svg><span>Requests</span><b id="badge" class="badge" hidden></b></button>
+  <button type="button" data-tab="log"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5h11M9 12h11M9 17.5h11"/><circle cx="4.75" cy="6.5" r="1.1"/><circle cx="4.75" cy="12" r="1.1"/><circle cx="4.75" cy="17.5" r="1.1"/></svg><span>Log</span></button>
+  <button type="button" data-tab="rules"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2l7.5 2.8v5.4c0 4.7-3.1 8-7.5 9.6-4.4-1.6-7.5-4.9-7.5-9.6V6z"/><path d="M8.7 12l2.4 2.4 4.3-4.7"/></svg><span>Rules</span></button>
+  <button type="button" data-tab="manage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></svg><span>Settings</span></button>
+</nav>
+<dialog id="ask" aria-labelledby="ask-title" aria-describedby="ask-text">
+  <h2 id="ask-title"></h2>
+  <p id="ask-text"></p>
+  <div class="row">
+    <button id="ask-no" type="button">Cancel</button>
+    <button id="ask-yes" class="danger-fill" type="button"></button>
+  </div>
+</dialog>
+<noscript>Warden needs JavaScript.</noscript>
+</body>
+</html>

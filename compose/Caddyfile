@@ -1,0 +1,14 @@
+{$WARDEN_DOMAIN} {
+	# Agents
+	handle /agents/* {
+		reverse_proxy net:4111 {
+			flush_interval -1
+		}
+	}
+	# Approval app
+	handle {
+		reverse_proxy net:8798 {
+			flush_interval -1
+		}
+	}
+}

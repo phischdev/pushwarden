@@ -1,0 +1,3 @@
+domain: localhost
+https: none
+approval_timeout: 30m

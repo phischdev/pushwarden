@@ -1,0 +1,13 @@
+warden.example.test {
+	tls internal
+	handle /agents/* {
+		reverse_proxy net:4111 {
+			flush_interval -1
+		}
+	}
+	handle {
+		reverse_proxy net:8798 {
+			flush_interval -1
+		}
+	}
+}

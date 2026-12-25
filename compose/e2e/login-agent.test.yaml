@@ -1,0 +1,7 @@
+# Only for e2e/login.sh: the agent's browser from login/agent-example.yaml also reaches the test site.
+services:
+  browser:
+    command: ["--ignore-certificate-errors-spki-list=${E2E_SPKI:-none}", "about:blank"]
+    networks: { web: {} }
+networks:
+  web: { external: true, name: warden-e2e-login_web }

@@ -1,0 +1,150 @@
+package web
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/phischdev/pushwarden/internal/airlock"
+	"github.com/phischdev/pushwarden/internal/decide"
+)
+
+// Regeln aus drei Achsen im Bedienfeld. Den Reiter „Rules“ prüft rules_view_test.go.
+
+type ruleAirlock struct {
+	*fakeAirlock
+	rules   []airlock.Rule
+	revoked []string
+}
+
+func (f *ruleAirlock) Rules(context.Context) ([]airlock.Rule, error) { return f.rules, nil }
+func (f *ruleAirlock) RevokeGrant(_ context.Context, id string) error {
+	f.revoked = append(f.revoked, id)
+	return nil
+}
+
+func TestRuleChoicesAreBreadcrumbs(t *testing.T) {
+	r := request("r1", "firetv/elevated:install-apk", `{}`)
+	r.Session = "agent-a:project-x"
+	r.Nodes = []string{"firetv", "firetv:elevated"}
+	s := newSite(t, decide.Config{Rules: true}, r)
+	v := s.first()
+	if v.Rules == nil {
+		t.Fatal("keine Regel-Auswahl")
+	}
+	var who, what []string
+	for _, c := range v.Rules.Who {
+		who = append(who, c.Key+"="+c.Label)
+	}
+	for _, c := range v.Rules.What {
+		what = append(what, c.Key+"="+c.Label)
+	}
+	if !slices.Equal(who, []string{"agent=agent-a", "session=this session"}) || v.Rules.Who[0].Claimed || !v.Rules.Who[1].Claimed {
+		t.Errorf("%+v", v.Rules.Who)
+	}
+	if !slices.Equal(what, []string{"node:firetv=firetv", "node:firetv:elevated=elevated", "tool=install-apk"}) {
+		t.Error(what)
+	}
+	// Die Sitzung steht in der Zeile Who, nicht noch einmal unter „behauptet“.
+	for _, g := range v.Groups {
+		for _, f := range g.Facts {
+			if f.Label == "Session" {
+				t.Errorf("doppelt: %+v", g)
+			}
+		}
+	}
+	var never bool
+	for _, l := range v.Levels {
+		if l.Level == "r|deny|session|node:firetv:elevated|immer" {
+			never = l.Rule && l.Deny && l.Label == "agent-a (only in session project-x) may never use anything under firetv › elevated"
+		}
+	}
+	if !never {
+		t.Error("Nie-Stufe fehlt oder falsch beschriftet")
+	}
+	if v.Chain != "agent-a › project-x" {
+		t.Error(v.Chain)
+	}
+}
+
+func TestNoRuleChoicesWithoutSwitch(t *testing.T) {
+	s := newSite(t, decide.Config{}, request("r1", "mail/send", `{}`))
+	if v := s.first(); v.Rules != nil {
+		t.Errorf("%+v", v.Rules)
+	}
+}
+
+func TestRulesNeedLogin(t *testing.T) {
+	s := newSite(t, decide.Config{Rules: true})
+	anon := s.browser()
+	anon.want(401, "GET", "/api/rules", "")
+	anon.want(401, "DELETE", "/api/rules/g1", "")
+}
+
+func TestChainDropsRepeatedAgent(t *testing.T) {
+	r := request("r1", "x", `{}`)
+	if c := chainText(r); c != "" {
+		t.Error(c)
+	}
+	r.Session = "agent-a:project-x"
+	if c := chainText(r); c != "agent-a › project-x" {
+		t.Error(c)
+	}
+}
+
+// Eine Freigabe auf einer Ebene nennt, was sie über includes mit einschließt; eine Sperre folgt includes nicht.
+func TestNodeRuleSaysWhatItIncludes(t *testing.T) {
+	r := request("r1", "mj/tv__install_apk", `{}`)
+	r.Path, r.Nodes = "tv:elevated:install-apk", []string{"tv", "tv:elevated"}
+	r.Includes = map[string][]string{"tv:elevated": {"tv:write", "tv:read"}}
+	s := newSite(t, decide.Config{Rules: true}, r)
+	v := s.first()
+	labels := map[string]string{}
+	for _, l := range v.Levels {
+		labels[l.Level] = l.Label
+	}
+	if got := labels["r|allow|agent|node:tv:elevated|immer"]; got != "agent-a may always use everything under tv › elevated (including write and read)" {
+		t.Error(got)
+	}
+	if got := labels["r|deny|agent|node:tv:elevated|immer"]; got != "agent-a may never use anything under tv › elevated" {
+		t.Error(got)
+	}
+	if v.Tool != "tv › elevated › install-apk" || v.Groups[0].Facts[1] != (factView{"Server tool", "mj/tv__install_apk"}) {
+		t.Errorf("%+v", v)
+	}
+	g := airlock.Rule{Kind: airlock.KindAny, Who: []airlock.Node{{Kind: "agent", Name: "agent-a"}}, What: []airlock.Node{{Kind: "node", Name: "tv:elevated"}},
+		Includes: map[string][]string{"tv:elevated": {"tv:read"}}, CreatedAt: start, ExpiresAt: start.Add(tenYears)}
+	if got := ruleText(g, ""); got != "agent-a may always use everything under tv › elevated (including read)" {
+		t.Error(got)
+	}
+}
+
+func TestActiveRuleShowsIncludes(t *testing.T) {
+	g := airlock.Rule{ID: "a", Kind: airlock.KindAny, Who: []airlock.Node{{Kind: "agent", Name: "a"}}, What: []airlock.Node{{Kind: "node", Name: "tv:elevated"}},
+		Includes: map[string][]string{"tv:elevated": {"tv:write", "tv:read"}}, CreatedAt: start, ExpiresAt: start.Add(tenYears / 1000)}
+	if v := viewRules([]airlock.Rule{g}, nil, nil, nil, nil)[0]; v.Includes != "write and read" {
+		t.Error(v.Includes)
+	}
+	g.Deny = true
+	if v := viewRules([]airlock.Rule{g}, nil, nil, nil, nil)[0]; v.Includes != "" {
+		t.Error("eine Sperre folgt includes nicht")
+	}
+}
+
+// Eine Anfrage, die ein anderer Aufruf ausgelöst hat, nennt den Weg dorthin, geprüft von Airlock.
+func TestRequestNamesWhatStartedIt(t *testing.T) {
+	chain := []airlock.Step{{Agent: "agent-a", Tool: "browser-login/login"}}
+	if got := chainFact(chain); got != "agent-a › browser-login › login" {
+		t.Error(got)
+	}
+	chain = []airlock.Step{{Agent: "agent-a", Tool: "mj/x", Path: "tv:read:x"}, {Agent: "agent-a", Tool: "mj/y"}, {Agent: "browser-login", Tool: "store/get", Path: "secrets:get:get"}}
+	if got := chainFact(chain); got != "agent-a › tv › read › x › mj › y › browser-login › secrets › get › get" {
+		t.Error(got)
+	}
+	r := request("r1", "store/get", `{}`)
+	r.Chain = []airlock.Step{{Agent: "agent-a", Tool: "browser-login/login"}}
+	s := newSite(t, decide.Config{Rules: true}, r)
+	if f := fact(t, s.first(), "verified", "Started by"); f != "agent-a › browser-login › login" {
+		t.Error(f)
+	}
+}

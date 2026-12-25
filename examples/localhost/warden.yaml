@@ -1,0 +1,6 @@
+# One machine, no domain: the app runs on http://localhost:8798, agents connect to http://localhost:4111/agents/<agent>/mcp.
+# Browsers treat localhost as secure, so passkeys work without a certificate. Pushes to your phone need a public
+# HTTPS address and do not work here; open the app in a browser tab and it shows waiting calls.
+domain: localhost
+https: none
+approval_timeout: 30m

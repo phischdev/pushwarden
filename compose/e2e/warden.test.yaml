@@ -1,0 +1,3 @@
+domain: warden.example.test
+https: caddy
+approval_timeout: 5m

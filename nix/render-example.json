@@ -1,0 +1,5 @@
+{
+  "domain": "warden.example.com",
+  "https": "none",
+  "approval_timeout": "30m"
+}

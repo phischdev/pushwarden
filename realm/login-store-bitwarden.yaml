@@ -1,0 +1,40 @@
+# secret-store mit Bitwardens offizieller CLI. Sie kommt nur über store-egress hinaus, und nur zu Bitwarden.
+services:
+  secret-store:
+    image: local/warden-login-bitwarden:nix
+    environment:
+      BACKEND: bitwarden
+      # Daten der CLI: verschlüsselter Vault und, im Klartext, der API-Key
+      BW_DATA: /data/bitwarden/data.json
+      HOME: /tmp
+      SESSION_FILE: /session/key
+      https_proxy: http://store-egress:3128
+    volumes:
+      # Ordner statt Datei: nach einer neuen Einrichtung gilt der neue Schlüssel sofort
+      - { type: bind, source: "@sessionDir@", target: /session, read_only: true, bind: { create_host_path: false } }
+    # jeder Aufruf der CLI arbeitet hier auf einer eigenen Kopie ihrer Daten
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    mem_limit: 1g
+    # gleich viel wie mem_limit heißt: nichts davon kommt in den Swap
+    memswap_limit: 1g
+    ulimits: { core: 0 }
+    networks: [store-web]
+
+  store-egress:
+    init: true
+    image: local/warden-login:nix
+    user: "10019:10019"
+    command: [src/egress/main.ts]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    restart: unless-stopped
+    logging: { driver: json-file, options: { max-size: 5m, max-file: "3" } }
+    mem_limit: 128m
+    pids_limit: 60
+    environment: { PORT: "3128", SERVER_ADDRESSES: "@serverAddresses@", ONLY_HOSTS: "@bitwardenHosts@" }
+    networks: [store-web, store-out]
+
+networks:
+  store-web: { internal: true, driver_opts: { com.docker.network.bridge.name: wlogin-vault } }
+  store-out: {}

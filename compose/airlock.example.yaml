@@ -1,0 +1,42 @@
+# Your MCP servers, their tools and your agents, in Airlock's own format. Everything Airlock knows works here, unchanged:
+# https://github.com/airlock-dev/airlock/blob/main/docs/reference/config.md
+# PushWarden adds only the agents' tokens and a few fixed safety settings. Apply changes with: ./warden apply
+
+# Where the tools come from
+providers:
+  # Harmless server to try things out: it only echoes text
+  demo:
+    type: http
+    url: http://demo:8080/mcp
+
+  # github:
+  #   type: http
+  #   url: https://api.githubcopilot.com/mcp/
+  #   headers: { Authorization: "Bearer ${GITHUB_TOKEN}" }     # value goes into secrets.env, never in here
+
+# Services: which tools belong together, sorted into levels. ./warden tools <server> prints a draft.
+# An agent sees a tool as service_level_tool, for example demo_read_echo. A tool in no level is refused.
+# Use any level names; two have a meaning for the display:
+#   read = reading, elevated = hard to undo or visible to others (send, delete, share). Everything else counts as write.
+tool_groups:
+  demo:
+    match: "demo/*"
+    levels:
+      read: { tools: [echo] }
+      elevated: { tools: [ask_echo] }
+
+  # github:
+  #   match: "github/*"
+  #   levels:
+  #     read: { tools: [get_me, "list_*"] }
+  #     elevated: { tools: [create_issue] }
+
+# Your agents. Each one gets whole services and its own token: ./warden token <agent>
+agents:
+  claude-code:
+    services: [demo]
+    # Without a word here, every call asks you. Entries are a service (demo), a level (demo:read) or one tool (demo/echo).
+    allow: [demo:read]        # runs without asking
+    # deny: [demo:elevated]   # never runs; a block always wins
+    # Optional: lets one rule in the app cover several agents
+    groups: [coding]

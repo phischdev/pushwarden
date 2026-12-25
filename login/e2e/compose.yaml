@@ -1,0 +1,73 @@
+# Test around the shipped realm/login.yaml (rendered by up.sh). Internal networks only, no published ports.
+x-node: &node
+  image: node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+  user: "10020:10020"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+services:
+  # As in realm/compose.yaml: holds network and address, Airlock shares them
+  netz: { <<: *node, command: [sleep, infinity], networks: { intern: { aliases: [airlock] } } }
+  airlock:
+    image: wl-airlock:test
+    network_mode: "service:netz"
+    env_file: data/airlock.env
+    volumes: ["./data/airlock.yaml:/config/airlock.yaml:ro"]
+    tmpfs: ["/data:uid=10010,gid=10010,mode=700", "/tmp"]
+
+  # Overrides of the shipped services, only what the test site needs
+  login-egress: { networks: { web: {} } }
+  # The spki list makes the test certificate valid: WebAuthn needs an error-free TLS page
+  login-browser: { command: ["--ignore-certificate-errors-spki-list=${SPKI}", "about:blank"] }
+
+  site:
+    <<: *node
+    working_dir: /app
+    command: [node, e2e/site.mjs]
+    volumes: ["..:/app:ro", "./data:/data:ro"]
+    networks: { web: { ipv4_address: 11.231.0.10 } }
+  # Port 443 without privileges: the site listens on 8443, this forwards
+  tls:
+    <<: *node
+    user: "0:0"
+    cap_add: [NET_BIND_SERVICE]
+    command: [node, -e, "const n=require('net');n.createServer(a=>{const b=n.connect(8443,'11.231.0.10');a.pipe(b).pipe(a);for(const s of[a,b])s.on('error',()=>{a.destroy();b.destroy()})}).listen(443)"]
+    networks: { web: { aliases: [shop.test, www.shop.test, app.shop.test, evil.test] } }
+  # Something private with a valid name: the login browser must not get there
+  inside:
+    <<: *node
+    user: "0:0"
+    cap_add: [NET_BIND_SERVICE]
+    command: [node, -e, "const r=f=>require('fs').readFileSync('/data/tls.'+f);require('https').createServer({key:r('key'),cert:r('crt')},(q,s)=>s.end('INSIDE')).listen(443)"]
+    volumes: ["./data:/data:ro"]
+    networks: { login-out: { aliases: [inside.test] } }
+
+  # The agent's browser, as in an agent's sandbox: DevTools on 127.0.0.1 with a port of its own choice
+  chromium-agent:
+    image: local/warden-login-browser:nix
+    entrypoint: ["${CHROMIUM}", --headless=new, --remote-debugging-port=0, --user-data-dir=/profile, --no-first-run, --password-store=basic, --no-sandbox, --disable-dev-shm-usage, "--ignore-certificate-errors-spki-list=${SPKI}"]
+    command: [about:blank]
+    tmpfs: ["/tmp:mode=1777"]
+    volumes: ["profile:/profile"]
+    networks: { web: {}, agent-agent-a: { ipv4_address: 10.231.2.10 } }
+  relay-agent:
+    <<: *node
+    image: local/warden-login:nix
+    user: "10018:10018"
+    network_mode: "service:chromium-agent"
+    command: [src/agent-relay/main.ts]
+    environment: { PORT: "9223", LISTEN: 10.231.2.10, PORT_FILE: /profile/DevToolsActivePort }
+    volumes: ["profile:/profile:ro"]
+  # Plays the agents: reaches Airlock and the agent's own browser, nothing else
+  bot: { <<: *node, command: [node, /bot/rogue-browser.mjs], volumes: ["./bot:/bot:ro"], tmpfs: [/tmp], networks: { agents: {}, agent-agent-a: {}, agent-rogue: { ipv4_address: 10.231.3.66 } } }
+  # The agents' way to Airlock
+  tor-agenten: { <<: *node, command: [node, -e, "const n=require('net');n.createServer(a=>{const b=n.connect(4111,'airlock');a.pipe(b).pipe(a);for(const s of[a,b])s.on('error',()=>{a.destroy();b.destroy()})}).listen(4111)"], networks: [intern, agents] }
+volumes:
+  profile: { driver_opts: { type: tmpfs, device: tmpfs, o: "uid=10018,gid=10018,mode=0755" } }
+networks:
+  intern: { internal: true }
+  # A range that counts as public, so the shipped egress proxy runs unchanged; internal, so nothing leaves
+  web: { internal: true, ipam: { config: [{ subnet: 11.231.0.0/24 }] } }
+  login-out: { internal: true }
+  agents: { internal: true }

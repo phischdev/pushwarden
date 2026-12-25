@@ -1,0 +1,16 @@
+# Only for e2e/run.sh: no published ports, a throwaway certificate, invented MCP servers.
+services:
+  net: { ports: !reset [] }
+  caddy:
+    ports: !reset []
+    volumes: ["./e2e/Caddyfile.test:/etc/caddy/Caddyfile:ro"]
+    networks: { edge: { aliases: ["warden.example.test"] } }
+  fake:
+    image: warden-gateway
+    pull_policy: never
+    entrypoint: ["node", "/e2e/fake-mcp.mjs"]
+    init: true
+    read_only: true
+    user: "10012:10012"
+    volumes: ["./e2e:/e2e:ro"]
+    networks: { inside: { aliases: [github, mail] } }

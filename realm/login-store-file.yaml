@@ -1,0 +1,6 @@
+# secret-store mit verschlüsselter Datei statt Bitwarden (vault-cli.ts), für Tests und einzelne Einträge.
+services:
+  secret-store:
+    environment: { BACKEND: file, VAULT_FILE: /data/vault.jwe, VAULT_KEY_FILE: /run/vault-key }
+    volumes:
+      - { type: bind, source: "@vaultKey@", target: /run/vault-key, read_only: true, bind: { create_host_path: false } }

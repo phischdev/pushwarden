@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Everyday commands for the compose setup: a thin wrapper around docker compose.
+set -euo pipefail
+cd "$(dirname "$0")"
+[ -f secrets.env ] || (umask 077; printf '# Values for ${NAME} in warden.yaml, one NAME=value per line.\n' > secrets.env)
+# Logins for agents (./warden login, experimental): settings in login.env, extra Compose files once it is on.
+# WARDEN_BASE_FILES: the files without login, kept when ./warden login calls ./warden again
+export WARDEN_BASE_FILES=${WARDEN_BASE_FILES:-${COMPOSE_FILE:-compose.yaml}}
+if [ -f login.env ]; then set -a; . ./login.env; set +a; fi
+login_files() {
+  local f="$WARDEN_BASE_FILES:login.yaml:login.agents.yaml"
+  [ "${LOGIN_BACKEND:-file}" != bitwarden ] || f+=:login.bitwarden.yaml
+  # WARDEN_LOGIN_FILES: more files that only make sense with login on (compose/e2e/login.sh)
+  echo "$f${WARDEN_LOGIN_FILES:+:$WARDEN_LOGIN_FILES}"
+}
+if [ "${LOGIN:-off}" = on ]; then export COMPOSE_FILE=$(login_files); else export COMPOSE_FILE=$WARDEN_BASE_FILES; fi
+# Build attestations contain the time: without this, every apply would give new image IDs and restart everything.
+export BUILDX_NO_DEFAULT_ATTESTATIONS=1
+# The warden binary from the app image does the setup: render, token, tools, env. Paths are inside the setup container.
+IN=(-input /input/warden.yaml)
+RENDER=("${IN[@]}" -airlock /input/airlock.yaml -hashes /state/clients.json -secret /state/management -output /config/airlock.yaml -output-owner 10010
+  -secret-copy /config/management -secret-copy-owner 10011 -data /gateway-data -data-owner 10010)
+setup() {
+  # Docker would create a missing file as a folder
+  local f; for f in warden airlock; do
+    [ -f "$f.yaml" ] || { echo "$f.yaml is missing: cp $f.example.yaml $f.yaml" >&2; exit 1; }
+  done
+  docker image inspect warden-app > /dev/null 2>&1 || docker compose build app >&2
+  docker compose run --rm -T --no-deps setup "$@"
+}
+# Airlock checks the draft first; values from secrets.env are replaced by placeholders, they are not needed for the check.
+check() {
+  local names env=() n
+  names=$(setup render "${RENDER[@]}" -draft /state/airlock.draft.yaml)
+  for n in $names; do env+=(-e "$n=placeholder-placeholder-placeholder"); done
+  docker compose run --rm -T --no-deps "${env[@]}" check > /dev/null 2> .check.log || {
+    echo "Airlock rejects the configuration:" >&2; cat .check.log >&2; rm -f .check.log; exit 1; }
+  rm -f .check.log
+}
+
+# All tools the running gateway knows. The user of the app may read the management secret.
+offered() {
+  docker compose exec -T -u 10011 gateway node -e '
+    const key = require("fs").readFileSync("/config/management", "utf8").trim();
+    fetch("http://127.0.0.1:4113/admin/tools", { headers: { authorization: "Bearer " + key } })
+      .then(async (r) => { if (!r.ok) throw new Error("gateway answered " + r.status); process.stdout.write(await r.text()); })
+      .catch((e) => { console.error(e.message); process.exit(1); });'
+}
+
+case "${1:-}" in
+  apply)
+    docker compose build
+    check
+    result=$(setup render "${RENDER[@]}")
+    setup env "${IN[@]}" > .env.new && mv .env.new .env
+    before=$(docker compose ps -q gateway)
+    docker compose up -d --remove-orphans --wait --wait-timeout 180
+    # The gateway reads its file only at start. A restart cancels calls that are waiting for you, so only when needed.
+    if [ "$result" = changed ] && [ -n "$before" ] && [ "$before" = "$(docker compose ps -q gateway)" ]; then
+      docker compose restart gateway && docker compose up -d --wait --wait-timeout 180
+    fi
+    echo "Running: $(sed -n 's/^WARDEN_ORIGIN=//p' .env)" ;;
+  token)   setup token -airlock /input/airlock.yaml -hashes /state/clients.json "${2:?usage: ./warden token <agent>}"; echo "Shown only once. Takes effect after: ./warden apply" >&2 ;;
+  tools)
+    : "${2:?usage: ./warden tools <server>}"
+    # A plain HTTP server is asked directly. Everything else (OAuth, stdio, ...) only Airlock can ask, once it is applied.
+    if ! draft=$(setup tools -airlock /input/airlock.yaml "$2"); then
+      echo "Asking the running gateway instead" >&2
+      draft=$(offered | setup tools -airlock /input/airlock.yaml -tools /dev/stdin "$2")
+    fi
+    printf '%s\n' "$draft" ;;
+  login)   shift; exec ./login/warden-login "$@" ;;
+  passkey) docker compose exec -T app /warden code; echo "One-time code for a new passkey: open the app, then \"Create a passkey on this device\"." >&2 ;;
+  logs)    shift; docker compose logs "$@" ;;
+  stop)    docker compose down ;;
+  *) echo "usage: ./warden apply | token <agent> | tools <server> | passkey | logs [service] | stop | login ..." >&2; exit 2 ;;
+esac

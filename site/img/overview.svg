@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 830" width="1200" height="830" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
+  <title>PushWarden at a glance</title>
+  <desc>Agents such as Claude Code, Codex and Hermes Agent connect to PushWarden with their own token. Inside, the Airlock gateway and the Warden app work closely together: Airlock runs auto-approved calls at once, blocks forbidden ones and holds calls that ask for approval, Warden asks you on your phone or Mac and passes your decision back. Only allowed or approved calls reach your MCP providers, for example MCPJungle, GitHub or the secret-store module, which hands out one Bitwarden entry per approval.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#4a5269"/></marker>
+    <marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1746b0"/></marker>
+    <style>
+      .t{fill:#10162a;font-size:17px;font-weight:650}
+      .s{fill:#4a5269;font-size:13.5px}
+      .h{fill:#4a5269;font-size:13px;font-weight:600;letter-spacing:.08em}
+      .l{fill:#4a5269;font-size:13px}
+      .card{fill:#fff;stroke:#d3d9e8;stroke-width:1.5}
+      .line{stroke:#4a5269;stroke-width:1.6;fill:none}
+      .blue{stroke:#1746b0;stroke-width:2.2;fill:none}
+    </style>
+  </defs>
+
+  <rect width="1200" height="830" rx="18" fill="#fff"/>
+
+  <!-- column headings -->
+  <text x="150" y="62" text-anchor="middle" class="h">YOUR AGENTS</text>
+  <text x="600" y="62" text-anchor="middle" class="h">ONE DOCKER COMPOSE · airlock.yaml + warden.yaml</text>
+  <text x="1050" y="62" text-anchor="middle" class="h">YOUR MCP PROVIDERS</text>
+
+  <!-- agents -->
+  <g>
+    <rect x="40" y="110" width="220" height="62" rx="12" class="card"/>
+    <text x="60" y="137" class="t">Claude Code</text><text x="60" y="158" class="s">token claude-code</text>
+    <rect x="40" y="190" width="220" height="62" rx="12" class="card"/>
+    <text x="60" y="217" class="t">Codex</text><text x="60" y="238" class="s">token codex</text>
+    <rect x="40" y="270" width="220" height="62" rx="12" class="card"/>
+    <text x="60" y="297" class="t">Hermes Agent</text><text x="60" y="318" class="s">token hermes</text>
+    <rect x="40" y="350" width="220" height="62" rx="12" class="card" stroke-dasharray="5 4"/>
+    <text x="60" y="377" class="t">any MCP client</text><text x="60" y="398" class="s">one token each</text>
+  </g>
+  <text x="150" y="445" text-anchor="middle" class="l">MCP over HTTPS, each with its own token</text>
+  <text x="150" y="463" text-anchor="middle" class="l">each sees only its own tools</text>
+
+  <!-- PushWarden -->
+  <rect x="365" y="85" width="470" height="470" rx="22" fill="#eef2fd" stroke="#1746b0" stroke-width="2"/>
+  <text x="600" y="118" text-anchor="middle" fill="#1746b0" font-size="21" font-weight="750">PushWarden</text>
+
+  <rect x="395" y="140" width="410" height="130" rx="14" class="card"/>
+  <text x="420" y="170" class="t">Airlock</text><text x="492" y="170" class="s">gateway · one token per agent</text>
+  <rect x="418" y="186" width="122" height="44" rx="10" fill="#e6f4ec" stroke="#0c6b3c" stroke-width="1.5"/><text x="430" y="205" fill="#0c6b3c" font-size="14" font-weight="700">auto-approve</text><text x="430" y="222" class="s" font-size="12.5">runs at once</text>
+  <rect x="548" y="186" width="122" height="44" rx="10" fill="#fff6d1" stroke="#c9a300" stroke-width="1.5"/><text x="560" y="205" fill="#6b5600" font-size="14" font-weight="700">ask</text><text x="560" y="222" class="s" font-size="12.5">waits for you</text>
+  <rect x="678" y="186" width="105" height="44" rx="10" fill="#fde8e6" stroke="#b3261e" stroke-width="1.5"/><text x="690" y="205" fill="#b3261e" font-size="14" font-weight="700">block</text><text x="690" y="222" class="s" font-size="12.5">never runs</text>
+  <text x="420" y="254" class="s">every call in the audit log, with the rule that decided</text>
+
+  <rect x="395" y="385" width="410" height="140" rx="14" fill="#fff" stroke="#1746b0" stroke-width="2"/>
+  <text x="420" y="417" class="t">Warden</text><text x="491" y="417" class="s">approval app</text>
+  <text x="420" y="445" class="s">each request: agent, tool, all arguments</text>
+  <text x="420" y="466" class="s">approve once, or make it a rule:</text>
+  <text x="420" y="487" class="s">auto-approve or block, 15 min or always</text>
+  <text x="420" y="508" class="s">your rules, your log, on every device</text>
+
+  <!-- tight exchange -->
+  <path d="M545 272 L545 383" class="blue" marker-end="url(#ab)"/>
+  <path d="M655 383 L655 272" class="blue" marker-end="url(#ab)"/>
+  <text x="533" y="322" text-anchor="end" class="l">waiting calls,</text>
+  <text x="533" y="339" text-anchor="end" class="l">tools, log</text>
+  <text x="667" y="322" class="l">approve, deny,</text>
+  <text x="667" y="339" class="l">rules</text>
+  <text x="600" y="368" text-anchor="middle" fill="#1746b0" font-size="12" font-weight="600">local API</text>
+
+  <!-- providers -->
+  <path d="M805 190 C870 190 880 141 938 141" class="line" marker-end="url(#a)"/>
+  <path d="M805 205 C870 205 880 221 938 221" class="line" marker-end="url(#a)"/>
+  <path d="M805 220 C870 220 880 301 938 301" class="line" marker-end="url(#a)"/>
+  <path d="M805 235 C860 240 860 405 938 410" class="line" marker-end="url(#a)"/>
+  <text x="1050" y="575" text-anchor="middle" class="l">only allowed or approved</text>
+  <text x="1050" y="593" text-anchor="middle" class="l">calls get through</text>
+
+  <rect x="940" y="110" width="220" height="62" rx="12" class="card"/>
+  <text x="960" y="137" class="t">MCPJungle</text><text x="960" y="158" class="s">stdio servers behind it</text>
+  <rect x="940" y="190" width="220" height="62" rx="12" class="card"/>
+  <text x="960" y="217" class="t">GitHub, mail, …</text><text x="960" y="238" class="s">remote MCP servers</text>
+  <rect x="940" y="270" width="220" height="62" rx="12" class="card"/>
+  <text x="960" y="297" class="t">anything MCP</text><text x="960" y="318" class="s">over HTTP</text>
+
+  <rect x="940" y="378" width="220" height="62" rx="12" class="card" />
+  <text x="960" y="405" class="t">secret-store</text><text x="960" y="426" class="s">one secret per approval</text>
+  <path d="M1050 440 L1050 478" class="line" marker-end="url(#a)"/>
+  <rect x="940" y="480" width="220" height="62" rx="12" class="card"/>
+  <text x="960" y="507" class="t">Bitwarden CLI</text><text x="960" y="528" class="s">or another vault</text>
+
+  <!-- devices -->
+  <path d="M570 527 L570 623" class="blue" marker-end="url(#ab)"/>
+  <path d="M630 623 L630 527" class="blue" marker-end="url(#ab)"/>
+  <text x="558" y="584" text-anchor="end" class="l">push: something waits</text>
+  <text x="642" y="584" class="l">your decision, signed with your passkey</text>
+
+  <rect x="380" y="625" width="440" height="170" rx="20" fill="#eef2fd"/>
+  <rect x="395" y="635" width="195" height="150" rx="16" class="card"/>
+  <rect x="610" y="635" width="195" height="150" rx="16" class="card"/>
+  <rect x="420" y="655" width="30" height="52" rx="7" fill="none" stroke="#10162a" stroke-width="2"/>
+  <circle cx="435" cy="700" r="2.4" fill="#10162a"/>
+  <text x="465" y="678" class="t">Phone</text><text x="465" y="700" class="s">Warden app</text>
+  <g fill="none" stroke="#1746b0" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M420 740V735a3 3 0 0 1 3-3h5M440 732h5a3 3 0 0 1 3 3v5M448 752v5a3 3 0 0 1-3 3h-5M428 760H423a3 3 0 0 1-3-3v-5"/><path d="M429 741v3M439 741v3M434 742v6h-2M429 752q5 4 10 0"/></g>
+  <g fill="none" stroke="#1746b0" stroke-width="2" stroke-linecap="round"><path d="M462 739a12 12 0 0 1 20 0"/><path d="M460 751v-4a12 12 0 0 1 24 0v3"/><path d="M465 759v-12a7 7 0 0 1 14 0v6"/><path d="M472 747v14"/><path d="M479 757v4"/></g>
+  <text x="498" y="752" class="s" fill="#1746b0" font-weight="600">Face ID or</text><text x="498" y="768" class="s" fill="#1746b0" font-weight="600">fingerprint</text>
+  <rect x="630" y="660" width="48" height="32" rx="4" fill="none" stroke="#10162a" stroke-width="2"/>
+  <path d="M622 700 L686 700" stroke="#10162a" stroke-width="3" stroke-linecap="round"/>
+  <text x="698" y="678" class="t">Mac</text><text x="698" y="700" class="s">Warden app</text>
+  <g fill="none" stroke="#1746b0" stroke-width="2" stroke-linecap="round"><path d="M644 739a12 12 0 0 1 20 0"/><path d="M642 751v-4a12 12 0 0 1 24 0v3"/><path d="M647 759v-12a7 7 0 0 1 14 0v6"/><path d="M654 747v14"/><path d="M661 757v4"/></g>
+  <text x="680" y="760" class="s" fill="#1746b0" font-weight="600">Touch ID</text>
+  <text x="600" y="818" text-anchor="middle" class="s">Your rules decide automatically. Everything else waits for your face or fingerprint.</text>
+  <!-- agent arrows on top of the PushWarden box -->
+  <path d="M260 141 C320 141 330 185 393 190" class="line" marker-end="url(#a)"/>
+  <path d="M260 221 C320 221 330 200 393 200" class="line" marker-end="url(#a)"/>
+  <path d="M260 301 C320 301 330 212 393 210" class="line" marker-end="url(#a)"/>
+  <path d="M260 381 C320 381 330 225 393 220" class="line" marker-end="url(#a)"/>
+</svg>

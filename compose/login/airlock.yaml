@@ -1,0 +1,16 @@
+# Add these to your airlock.yaml (merge them into the existing providers:, tool_groups: and agents: blocks).
+# ./warden login init puts LOGIN_TOKEN and STORE_TOKEN into secrets.env; ./warden login on issues the token of the agent
+# browser-login with ./warden token, so it needs no token here.
+providers:
+  # The name must be browser-login: secret-store checks it (LOGIN_TOOL in login.yaml)
+  browser-login: { type: http, url: "http://browser-login:8080/mcp", request_timeout_ms: 600000, approval_receipt: { agent: browser-login, tools: [secrets/get] }, headers: { Authorization: "Bearer ${LOGIN_TOKEN}" } }
+  # Not in tool_groups and in no agent's services: only browser-login below may call it
+  secrets: { type: http, url: "http://secret-store:8080/mcp", headers: { Authorization: "Bearer ${STORE_TOKEN}" } }
+tool_groups:
+  # find tells the agent which entry fits; login asks you first, every time, for exactly this entry and website
+  browser-login: { match: "browser-login/*", levels: { read: { tools: [find] }, elevated: { tools: [login] } } }
+agents:
+  # browser-login itself, fetching what you approved. secrets/get works only with the receipt of an approved login.
+  browser-login: { allow: [secrets/resolve, secrets/refresh, secrets/get] }
+  # Your agent: find runs, login asks
+  my-agent: { services: [browser-login], allow: ["browser-login:read"], ask: [browser-login] }

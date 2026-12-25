@@ -1,0 +1,167 @@
+# Logins for agents, experimental (login/README.md). After "./warden login on", ./warden loads this file next to
+# compose.yaml, with login.agents.yaml (written from login.agents) and, for Bitwarden, login.bitwarden.yaml.
+#
+#   agent --login(entry, website)--> gateway (approval) --> browser-login --secrets/get + receipt--> gateway --> secret-store
+#   browser-login --CDP--> login-browser --> login-egress --> public addresses, port 443
+#   browser-login --CDP, only the session--> the agent's browser (one network per agent, login.agents)
+#
+# Every connection has an internal network of its own. Only login-egress (and store-egress with Bitwarden) reach the internet.
+# Settings come from login.env; LOGIN_NET picks the two internal subnets (default 10.87.1.0/24 and 10.87.2.0/24).
+
+x-hardened: &hardened
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  restart: unless-stopped
+  logging: { driver: json-file, options: { max-size: 5m, max-file: "3" } }
+x-login: &login
+  <<: *hardened
+  image: warden-login
+  # built by login-egress only: two builders of one image would keep changing its ID
+  pull_policy: never
+  mem_limit: 256m
+  pids_limit: 60
+x-health: &health
+  interval: 30s
+  timeout: 5s
+  start_period: 20s
+  start_interval: 2s
+
+services:
+  # The gateway gets two more legs. browser-login knows it there as "airlock".
+  net:
+    networks: { login-store: {}, login: { aliases: [airlock] } }
+
+  secret-store:
+    <<: *login
+    user: "10016:10016"
+    command: [src/secret-store/main.ts]
+    environment:
+      PORT: "8080"
+      AIRLOCK_TOKEN_FILE: /run/login/store-token
+      RECIPIENTS_FILE: /run/login/recipients.json
+      # provider browser-login, tool login in airlock.yaml: only an approved call to it opens an entry
+      LOGIN_TOOL: browser-login/login
+      BACKEND: file
+      VAULT_FILE: /data/vault.jwe
+      VAULT_KEY_FILE: /run/login/vault-key
+    volumes: ["login-store:/data", "login-store-keys:/run/login:ro"]
+    healthcheck: { <<: *health, test: ["CMD", "/usr/local/bin/node", "-e", "require('net').connect(8080).on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"] }
+    networks: [login-store]
+
+  browser-login:
+    <<: *login
+    user: "10017:10017"
+    command: [src/browser-login/main.ts]
+    # Playwright makes an empty folder per connection; nothing is written there
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    # every handover to an agent is a Node process of its own
+    mem_limit: 512m
+    pids_limit: 200
+    environment:
+      PORT: "8080"
+      # only in the network to the gateway: the service also sits in the agents' networks
+      LISTEN: ${LOGIN_NET:-10.87}.2.10
+      AIRLOCK_TOKEN_FILE: /run/login/login-token
+      STORE_URL: http://airlock:4111/agents/browser-login/mcp
+      STORE_PROVIDER: secrets
+      STORE_TOKEN_FILE: /run/login/service-token
+      SELF: browser-login
+      PRIVATE_KEY_FILE: /run/login/private-key.json
+      OWN_BROWSER: http://${LOGIN_NET:-10.87}.1.10:9223
+      AGENT_BROWSERS_FILE: /run/login/agent-browsers.json
+    volumes: ["login-browser-keys:/run/login:ro"]
+    healthcheck: { <<: *health, test: ["CMD", "/usr/local/bin/node", "-e", "require('net').connect(8080,process.env.LISTEN).on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"] }
+    networks: { login: { ipv4_address: "${LOGIN_NET:-10.87}.2.10" }, login-cdp: {} }
+    depends_on: [net, secret-store, login-browser-net]
+
+  # Holds networks and address only. If Chromium crashes, Docker restarts it in the same network namespace. If the namespace
+  # belonged to Chromium itself, the relay would stay behind in the old one and every login would fail.
+  login-browser-net:
+    <<: *login
+    user: "10018:10018"
+    command: ["-e", "setInterval(()=>{},2**31-1)"]
+    mem_limit: 128m
+    # goes through the relay to Chromium
+    healthcheck: { <<: *health, test: ["CMD", "/usr/local/bin/node", "-e", "fetch('http://${LOGIN_NET:-10.87}.1.10:9223/json/version',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"] }
+    networks: { login-web: {}, login-cdp: { ipv4_address: "${LOGIN_NET:-10.87}.1.10" } }
+
+  login-browser:
+    <<: *hardened
+    image: warden-login-browser
+    build: { context: ../login, dockerfile: browser.Dockerfile }
+    network_mode: "service:login-browser-net"
+    # Docker's default profile plus what Chromium needs for its own sandbox (unprivileged namespaces). Without it only
+    # --no-sandbox would be left, and a hole in the renderer would sit right next to the process that types passwords.
+    security_opt: ["no-new-privileges:true", "seccomp=login/seccomp.json"]
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+    mem_limit: 1536m
+    # counts threads; every login opens several tabs
+    pids_limit: 800
+    depends_on: [login-browser-net]
+
+  # Chromium takes commands on 127.0.0.1 only; this relay opens them in the network login-cdp and nowhere else
+  login-browser-cdp:
+    <<: *login
+    user: "10018:10018"
+    network_mode: "service:login-browser-net"
+    command: [src/agent-relay/main.ts]
+    environment: { PORT: "9223", LISTEN: "${LOGIN_NET:-10.87}.1.10", TARGET_PORT: "9222" }
+    mem_limit: 96m
+    depends_on: [login-browser-net]
+
+  login-egress:
+    <<: *login
+    pull_policy: missing
+    build: { context: ../login, target: login }
+    user: "10019:10019"
+    command: [src/egress/main.ts]
+    # From inside Docker the public addresses of this machine lead to the machine itself, so they are refused too
+    environment: { PORT: "3128", SERVER_ADDRESSES: "${LOGIN_SERVER_ADDRESSES:-0.0.0.0}" }
+    networks: [login-web, login-out]
+
+  # Only run by ./warden login, never by "up".
+  login-setup:
+    profiles: [setup]
+    image: warden-login
+    pull_policy: never
+    entrypoint: ["/usr/local/bin/node", "--disable-warning=ExperimentalWarning", "src/compose/setup.ts"]
+    # root with only what is needed to hand each file to its service
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    network_mode: none
+    volumes: ["login-store-keys:/keys/store", "login-browser-keys:/keys/browser", "login-store:/data", "login-session:/session"]
+
+  # Edits the file vault: ./warden login entry add|list|remove
+  login-vault:
+    profiles: [setup]
+    image: warden-login
+    pull_policy: never
+    entrypoint: ["/usr/local/bin/node", "--disable-warning=ExperimentalWarning", "src/secret-store/vault-cli.ts"]
+    user: "10016:10016"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    network_mode: none
+    environment: { VAULT_FILE: /data/vault.jwe, VAULT_KEY_FILE: /run/login/vault-key }
+    volumes: ["login-store:/data", "login-store-keys:/run/login:ro"]
+
+networks:
+  login-store: { internal: true }
+  login: { internal: true, ipam: { config: [{ subnet: "${LOGIN_NET:-10.87}.2.0/24" }] } }
+  login-web: { internal: true }
+  login-cdp: { internal: true, ipam: { config: [{ subnet: "${LOGIN_NET:-10.87}.1.0/24" }] } }
+  login-out: {}
+
+volumes:
+  # tokens, keys and the vault key; each file readable by its service only
+  login-store-keys: {}
+  login-browser-keys: {}
+  # the vault (file) or the Bitwarden CLI's data, which includes its API key in plain text: keep it out of backups
+  login-store: {}
+  # Bitwarden's session key; it opens the vault. Keep it out of backups.
+  login-session: {}

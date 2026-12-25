@@ -1,0 +1,18 @@
+providers:
+  demo:
+    type: http
+    url: http://demo:8080/mcp
+  # An MCP server running on this machine outside Docker:
+  # mine:
+  #   type: http
+  #   url: http://host.docker.internal:3000/mcp
+tool_groups:
+  demo:
+    match: "demo/*"
+    levels:
+      read: { tools: [echo] }
+      elevated: { tools: [ask_echo] }
+agents:
+  claude-code:
+    services: [demo]
+    allow: [demo:read]      # runs; everything else in demo asks you

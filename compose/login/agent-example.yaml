@@ -1,0 +1,43 @@
+# Example: an agent's own browser that browser-login may hand sessions to. A Compose project of its own, next to the agent.
+#   1. login.agents in compose/ has a line "<agent> <address>", e.g. "my-agent 10.88.1.10"; then ./warden login on.
+#      That creates the internal network warden-login-<agent>, which only browser-login and this browser share.
+#   2. AGENT=my-agent AGENT_ADDRESS=10.88.1.10 docker compose -f login/agent-example.yaml up -d
+#   3. The agent drives "browser" as usual (DevTools on 127.0.0.1 inside it, or Playwright/Puppeteer in the same container).
+# After a login, the agent's browser has the session; the password never reaches it.
+# If "browser" restarts, restart "relay" too: it lives in the browser's network namespace.
+name: login-agent-${AGENT:-my-agent}
+services:
+  browser:
+    # Any Chromium works. This one is the login browser's image, with its own sandbox and without the egress proxy.
+    image: warden-login-browser
+    pull_policy: never
+    entrypoint: [/usr/lib/chromium/chromium, --headless=new, --remote-debugging-port=0, --user-data-dir=/profile, --no-first-run, --password-store=basic, --disable-dev-shm-usage]
+    command: [about:blank]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true", "seccomp=seccomp.json"]
+    read_only: true
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+    volumes: ["profile:/profile"]
+    networks: { default: {}, login: { ipv4_address: "${AGENT_ADDRESS:-10.88.1.10}" } }
+
+  # Chromium writes its DevTools port to DevToolsActivePort in the profile; this makes it reachable for browser-login at
+  # <address>:9223, in the login network only.
+  relay:
+    image: warden-login
+    pull_policy: never
+    user: "10018:10018"
+    network_mode: "service:browser"
+    command: [src/agent-relay/main.ts]
+    environment: { PORT: "9223", LISTEN: "${AGENT_ADDRESS:-10.88.1.10}", PORT_FILE: /profile/DevToolsActivePort }
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    volumes: ["profile:/profile:ro"]
+    restart: unless-stopped
+    depends_on: [browser]
+
+networks:
+  login: { external: true, name: "warden-login-${AGENT:-my-agent}" }
+
+volumes:
+  profile: {}

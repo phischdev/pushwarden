@@ -1,0 +1,123 @@
+# Logins für Agenten (nix/login.nix, Code in login/). Wird zusätzlich zu compose.yaml geladen, wenn eingeschaltet.
+#
+#   Agent --login(entry, website)--> Airlock (Freigabe) --> browser-login --secrets/get, Beleg--> Airlock --> secret-store
+#   browser-login --CDP--> login-browser --> login-egress --> öffentliche Adressen, Port 443
+#   browser-login --CDP, nur die Sitzung--> Browser des Agenten
+#
+# Woher secret-store die Einträge hat, steht in login-store-file.yaml oder login-store-bitwarden.yaml.
+# Je Verbindung ein eigenes Netz ohne Weg nach außen, auch je Agent. Nur login-egress hat Internet.
+x-hart: &hart
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  restart: unless-stopped
+  logging: { driver: json-file, options: { max-size: 5m, max-file: "3" } }
+x-login: &login
+  <<: *hart
+  image: local/warden-login:nix
+  mem_limit: 256m
+  pids_limit: 60
+x-gesund: &gesund
+  interval: 30s
+  timeout: 5s
+  start_period: 20s
+  start_interval: 2s
+services:
+  # Airlock bekommt zwei Beine mehr. browser-login kennt es dort als "airlock".
+  netz:
+    networks: { store: {}, login: { aliases: [airlock] } }
+
+  secret-store:
+    <<: *login
+    user: "10016:10016"
+    command: [src/secret-store/main.ts]
+    environment:
+      PORT: "8080"
+      AIRLOCK_TOKEN_FILE: /run/store-token
+      RECIPIENTS_FILE: /run/recipients.json
+      # Name in airlock.yaml: Provider browser-login, Werkzeug login. Nur ein freigegebener Aufruf davon öffnet einen Eintrag
+      LOGIN_TOOL: browser-login/login
+    volumes:
+      - { type: bind, source: "@storeDir@", target: /data, bind: { create_host_path: false } }
+      - { type: bind, source: "@storeToken@", target: /run/store-token, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: "@recipients@", target: /run/recipients.json, read_only: true, bind: { create_host_path: false } }
+    healthcheck: { <<: *gesund, test: ["CMD", "@node@", "-e", "require('net').connect(8080).on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"] }
+    networks: [store]
+
+  browser-login:
+    <<: *login
+    user: "10017:10017"
+    command: [src/browser-login/main.ts]
+    # Playwright legt je Verbindung einen leeren Ordner an; geschrieben wird dort nichts
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    # jede Übergabe an einen Agenten ist ein eigener Node-Prozess
+    mem_limit: 512m
+    pids_limit: 200
+    environment:
+      PORT: "8080"
+      # nur im Netz zu Airlock: der Dienst hängt auch in den Netzen der Agenten
+      LISTEN: 10.87.2.10
+      AIRLOCK_TOKEN_FILE: /run/login-token
+      STORE_URL: http://airlock:4111/agents/browser-login/mcp
+      STORE_PROVIDER: secrets
+      STORE_TOKEN_FILE: /run/service-token
+      SELF: browser-login
+      PRIVATE_KEY_FILE: /run/private-key.json
+      OWN_BROWSER: http://10.87.1.10:9223
+      AGENT_BROWSERS_FILE: /run/agent-browsers.json
+    volumes:
+      - { type: bind, source: "@loginToken@", target: /run/login-token, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: "@serviceToken@", target: /run/service-token, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: "@privateKey@", target: /run/private-key.json, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: "@agentBrowsers@", target: /run/agent-browsers.json, read_only: true, bind: { create_host_path: false } }
+    healthcheck: { <<: *gesund, test: ["CMD", "@node@", "-e", "require('net').connect(8080,'10.87.2.10').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"] }
+    networks: { login: { ipv4_address: 10.87.2.10 }, login-cdp: {}@agentNetworks@ }
+
+  # Hält nur Netze und Adresse. Stürzt Chromium ab, startet Docker es in demselben Netz-Namensraum neu. Gehörte der
+  # Namensraum Chromium selbst, hinge die Durchreiche danach im alten und jeder Login schlüge fehl.
+  login-browser-net:
+    <<: *login
+    user: "10018:10018"
+    command: ["-e", "setInterval(()=>{},2**31-1)"]
+    mem_limit: 128m
+    # geht durch die Durchreiche bis zu Chromium
+    healthcheck: { <<: *gesund, test: ["CMD", "@node@", "-e", "fetch('http://10.87.1.10:9223/json/version',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"] }
+    networks: { login-web: {}, login-cdp: { ipv4_address: 10.87.1.10 } }
+
+  login-browser:
+    <<: *hart
+    image: local/warden-login-browser:nix
+    network_mode: "service:login-browser-net"
+    security_opt: ["no-new-privileges:true", "seccomp=@seccomp@"]
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+    mem_limit: 1536m
+    # zählt Threads; jeder Login öffnet mehrere Tabs
+    pids_limit: 800
+    depends_on: [login-browser-net]
+
+  # Chromium nimmt Steuerung nur auf 127.0.0.1 an; diese Durchreiche öffnet sie im Netz login-cdp, sonst nirgends
+  login-browser-cdp:
+    <<: *hart
+    image: local/warden-relay:nix
+    network_mode: "service:login-browser-net"
+    command: ["TCP-LISTEN:9223,bind=10.87.1.10,fork,reuseaddr,max-children=40", "TCP:127.0.0.1:9222"]
+    mem_limit: 32m
+    pids_limit: 50
+    depends_on: [login-browser-net]
+
+  login-egress:
+    <<: *login
+    user: "10019:10019"
+    command: [src/egress/main.ts]
+    environment: { PORT: "3128", SERVER_ADDRESSES: "@serverAddresses@" }
+    networks: [login-web, login-out]
+
+networks:
+  # Der Bridge-Name wlogin-… hält sie auch vom Server selbst fern (nix/login-firewall.nix), höchstens 15 Zeichen
+  store: { internal: true, driver_opts: { com.docker.network.bridge.name: wlogin-store } }
+  login: { internal: true, driver_opts: { com.docker.network.bridge.name: wlogin-login }, ipam: { config: [{ subnet: 10.87.2.0/24 }] } }
+  login-web: { internal: true, driver_opts: { com.docker.network.bridge.name: wlogin-web } }
+  login-cdp: { internal: true, driver_opts: { com.docker.network.bridge.name: wlogin-cdp }, ipam: { config: [{ subnet: 10.87.1.0/24 }] } }
+  login-out: {}
+@agentNetworkDefinitions@

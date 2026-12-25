@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PushWarden: approve what your agents do</title>
+<meta name="description" content="Self-hosted gate between AI agents and their MCP tools. Harmless calls run, dangerous ones wait for your passkey.">
+<style>
+/* Self-contained on purpose: no fonts, scripts or trackers from other servers. */
+:root{color-scheme:light dark;
+--bg:light-dark(#fff,#0f1422);--ink:light-dark(#10162a,#eef1fa);--soft:light-dark(#4a5269,#aab3cb);--line:light-dark(#d3d9e8,#313a55);
+--field:light-dark(#1746b0,#12307a);--on:#fff;--panel:light-dark(#fff,#1a2137);--wait:#ffd23f;--go:light-dark(#0c6b3c,#74dca2);--stop:light-dark(#b3261e,#ff9d94);--link:light-dark(#1746b0,#9dbcff);--tint:light-dark(#eef2fd,#182040)}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+.band{padding-block:clamp(36px,5vw,72px);padding-inline:max(5vw,16px)}
+.in{max-width:1180px;margin:auto}
+h1{font-size:clamp(34px,5.2vw,56px);line-height:1.05;letter-spacing:-.025em;margin:0 0 16px;max-width:15ch;text-wrap:balance}
+h2{font-size:clamp(27px,3.4vw,38px);line-height:1.1;letter-spacing:-.02em;margin:0 0 12px;text-wrap:balance}
+h3{font-size:18px;margin:0 0 4px}
+p{margin:0 0 14px;max-width:66ch}
+a{color:var(--link)}
+code,pre{font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}
+code{overflow-wrap:anywhere}
+pre{overflow-x:auto;background:var(--tint);padding:18px;border-radius:10px;margin:0}
+:focus-visible{outline:3px solid var(--wait);outline-offset:2px}
+nav{display:flex;gap:4px 22px;flex-wrap:wrap;align-items:center;margin-bottom:clamp(28px,4vw,56px)}
+nav b{font-size:20px;margin-right:auto}
+nav a{color:inherit;text-decoration:none;padding:10px 0}
+nav a:hover{text-decoration:underline}
+.hero{background:var(--field);color:var(--on)}
+.hero .top{display:grid;grid-template-columns:1.1fr 1fr;gap:20px 48px;align-items:end;margin-bottom:32px}
+.hero p{font-size:19px;margin:0}
+
+/* The gate */
+.pick{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.pick button{min-height:44px;padding:8px 16px;border:1.5px solid #ffffff90;border-radius:8px;background:none;color:#fff;font:inherit;font-size:16px;cursor:pointer}
+.pick button[aria-pressed=true]{background:#fff;color:#10162a;border-color:#fff;font-weight:600}
+.gate{display:grid;grid-template-columns:1fr 1.7fr 1.25fr 1fr;gap:34px;align-items:stretch}
+.box{background:var(--panel);color:var(--ink);border-radius:12px;padding:16px;position:relative;transition:opacity .2s}
+.box h3{font-size:17px}.box small{display:block;font-size:14px;color:var(--soft);line-height:1.4}
+.box:not(:last-child)::after{content:"";position:absolute;left:100%;top:50%;width:34px;height:3px;background:#ffffff45}
+.box.on:not(:last-child)::after{background:var(--wait)}
+.box.wait:not(:last-child)::after{background:#ffffff45}
+.box.off{opacity:.45}
+.box ul{list-style:none;margin:12px 0 0;padding:0;font-size:15px}
+.box li{padding:7px 0;border-top:1px solid var(--line)}
+.box li.hit{font-weight:650}
+#checks li{display:grid;grid-template-columns:1fr auto;gap:12px}
+#checks b{font-weight:650}
+.go{color:var(--go)}.stop{color:var(--stop)}
+#you{display:flex;flex-direction:column}
+#you dl{margin:10px 0;font-size:15px}#you dt{color:var(--soft);font-size:13px}#you dd{margin:0 0 6px;overflow-wrap:anywhere}
+#you .row{display:grid;grid-template-columns:1fr 1.4fr;gap:8px;margin-top:auto}
+#you button{min-height:44px;border-radius:9px;font:inherit;font-size:15px;font-weight:600;cursor:pointer;border:1.5px solid var(--stop);background:none;color:var(--stop);padding:6px}
+#you button:last-child{background:#1746b0;border-color:#1746b0;color:#fff}
+#you.wait{box-shadow:0 0 0 5px var(--wait)}
+#result{min-height:56px;margin:18px 0 0;font-size:19px;max-width:none}
+
+.two{display:grid;grid-template-columns:1fr 1fr;gap:28px 56px;align-items:start}
+table{width:100%;border-collapse:collapse;font-size:16px;margin-top:20px}
+th{text-align:start;font-size:14px;color:var(--soft);font-weight:500}
+th,td{padding:11px 16px 11px 0;border-bottom:1px solid var(--line);vertical-align:top}
+.tag{white-space:nowrap}
+.mods{display:grid;grid-template-columns:repeat(6,1fr);gap:2px;margin-top:24px;background:var(--line);border:2px solid var(--line);border-radius:12px;overflow:hidden}
+.mods>div{background:var(--bg);padding:20px;grid-column:span 2}
+.mods>.big{grid-column:span 3;background:var(--tint)}
+.mods p{font-size:16px;margin:0 0 8px}.mods small{font-size:14px;color:var(--soft)}
+.tint{background:var(--tint)}.tint pre{background:var(--bg)}
+.shots{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:24px}
+.shots figure{margin:0}.shots img{width:100%;height:auto;border-radius:18px;border:1px solid var(--line);display:block}
+figcaption{font-size:15px;color:var(--soft);padding-top:10px}
+.flow{margin:32px auto 0;max-width:1000px}.flow img{width:100%;height:auto;display:block;background:#fff;border:1px solid var(--line);border-radius:12px}
+.limits li{margin-bottom:10px}
+footer{border-top:1px solid var(--line);font-size:15px;color:var(--soft)}
+@media(max-width:1000px){
+ .gate{grid-template-columns:1fr;gap:22px}.box:not(:last-child)::after{left:28px;top:100%;width:3px;height:22px}
+ #you .row{margin-top:8px}.hero .top,.two{grid-template-columns:1fr}
+ .mods>div,.mods>.big{grid-column:span 6}}
+@media(max-width:640px){
+ .shots{grid-template-columns:1fr;max-width:320px;margin-inline:auto}
+ thead{display:none}tr{display:block;padding:12px 0;border-bottom:1px solid var(--line)}td{display:block;border:0;padding:1px 0}td:first-child{font-weight:650}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header class="hero band"><div class="in">
+  <nav aria-label="Page"><b>PushWarden</b><a href="#modules">Modules</a><a href="#connect">Connect</a><a href="#patches">Patches</a><a href="#limits">Limits</a><a href="#start">Start</a></nav>
+  <div class="top">
+    <h1>Your agents ask. You approve with your fingerprint.</h1>
+    <p>A self-hosted gate between AI agents and their MCP tools. Harmless calls run, dangerous ones wait for your passkey, and every call is logged.</p>
+  </div>
+  <div class="pick" id="pick" role="group" aria-label="Choose a call">
+    <button type="button" data-case="ask" aria-pressed="true">Merge a pull request</button>
+    <button type="button" data-case="allow" aria-pressed="false">Read issues</button>
+    <button type="button" data-case="block" aria-pressed="false">Delete a branch</button>
+    <button type="button" data-case="none" aria-pressed="false">Use a tool it was never given</button>
+  </div>
+  <div class="gate">
+    <div class="box on"><h3>Agent</h3><small>signs in with its own token</small>
+      <ul><li class="hit">claude-code</li><li>codex</li><li>any MCP client</li></ul></div>
+    <div class="box on" id="gw"><h3>Gateway</h3><small>patched Airlock: rules, log, execution</small>
+      <ul id="checks"></ul></div>
+    <div class="box wait on" id="you"><h3>You</h3><small id="you-note">push, then passkey</small>
+      <dl id="facts"><dt>claude-code wants</dt><dd>github › elevated › merge-pull-request</dd><dt>Arguments</dt><dd>acme/website, number 128</dd></dl>
+      <div class="row" id="buttons"><button type="button" id="deny">Deny</button><button type="button" id="approve">Approve once</button></div></div>
+    <div class="box off" id="tools"><h3>MCP servers</h3><small>hold the real credentials behind the gate</small>
+      <ul><li class="hit">GitHub</li><li>Mail</li><li>anything over HTTP</li></ul></div>
+  </div>
+  <p id="result" aria-live="polite">The call is waiting. Decide.</p>
+</div></header>
+
+<main>
+<section class="band" id="modules"><div class="in">
+  <h2>Small parts, one job each</h2>
+  <p>PushWarden is put together from tools that already exist and a few that were missing. Each part sits behind a fixed interface and can be replaced.</p>
+  <div class="mods">
+    <div class="big"><h3>Gateway</h3><p>Knows each agent by its token, checks the rules, holds the call, writes the log and only then calls the MCP server.</p><small><a href="https://github.com/airlock-dev/airlock">Airlock</a> 0.4.1 with fifteen patches</small></div>
+    <div class="big"><h3>App</h3><p>Shows who wants what with which arguments, rings your phone, checks your passkey and manages your rules.</p><small>Go, one binary, web app for phone and desktop</small></div>
+    <div><h3>Config</h3><p>Adds tokens and fixed safety settings to your Airlock configuration, and has Airlock check it first.</p><small>Docker Compose or NixOS</small></div>
+    <div><h3>secret-store</h3><p>Hands out one vault entry at a time, encrypted for the login module.</p><small>Experimental, off by default</small></div>
+    <div><h3>browser-login</h3><p>Signs in with its own browser. The agent gets the session, not the password.</p><small>Experimental, off by default</small></div>
+  </div>
+  <figure class="flow"><img src="img/overview.svg" width="1200" height="830" loading="lazy" alt="Agents such as Claude Code, Codex and Hermes Agent connect to PushWarden, each with its own token. Inside, Airlock holds calls that need approval and the Warden app asks you on your phone or Mac; your decision goes back to Airlock. Only allowed or approved calls reach your MCP providers, such as MCPJungle or GitHub. A secret-store module hands out one secret from Bitwarden or another vault per approval. Rules auto-approve, ask or block; you approve on your phone or Mac with Face ID, Touch ID or your fingerprint."><figcaption>Airlock decides and executes, Warden puts you in the loop. Interfaces in detail: <a href="https://github.com/phischdev/pushwarden#how-it-fits-together">README</a>.</figcaption></figure>
+  <div class="shots">
+    <figure><img src="img/request.png" width="804" height="1748" loading="lazy" alt="A waiting request with client, tool, arguments and the buttons Deny and Approve once"><figcaption>A request, with what exactly will happen</figcaption></figure>
+    <figure><img src="img/log.png" width="804" height="1748" loading="lazy" alt="The log with approved, denied and automatic calls"><figcaption>The log: who decided, you or a rule</figcaption></figure>
+    <figure><img src="img/rules.png" width="804" height="1748" loading="lazy" alt="Active rules with their remaining time"><figcaption>Rules you made, with their remaining time</figcaption></figure>
+  </div>
+  <p><small>Invented data.</small></p>
+</div></section>
+
+<section class="band tint" id="connect"><div class="in two">
+  <div>
+    <h2>Connect your MCP servers, decide who gets what</h2>
+    <p>One file in Airlock's own format: your servers, their tools sorted into services and levels, and which agent gets which service. A tool that nobody has sorted is refused, even if the server adds it tomorrow.</p>
+    <p><b>Agents:</b> any client with streamable HTTP and a bearer token. Used daily with Claude Code; a Codex example is in the docs.</p>
+    <p><b>Servers:</b> MCP over HTTP, local or remote. For stdio servers, put an aggregator such as <a href="https://github.com/mcpjungle/MCPJungle">MCPJungle</a> in between.</p>
+    <p><b>You:</b> iPhone, Android or desktop browser with a passkey and web push. Tested on iPhone and Mac.</p>
+  </div>
+<pre><code># airlock.yaml
+providers:
+  github:
+    type: http
+    url: https://api.githubcopilot.com/mcp/
+    headers:
+      Authorization: "Bearer ${GITHUB_TOKEN}"
+
+tool_groups:
+  github:
+    match: "github/*"
+    levels:
+      read: { tools: [get_me, "list_*"] }
+      elevated: { tools: [merge_pull_request] }
+
+agents:
+  claude-code:
+    services: [github]
+    allow: [github:read]      # runs, the rest asks</code></pre>
+</div></section>
+
+<section class="band" id="patches"><div class="in">
+  <h2>What we change in Airlock</h2>
+  <p>Airlock does the hard part. We keep our changes as fifteen separate patch files and want to make the list shorter: what is useful for everyone should go upstream.</p>
+  <table>
+    <thead><tr><th>Patch</th><th>Why</th><th>Upstream</th></tr></thead>
+    <tbody>
+    <tr><td>Exactly this call</td><td>Approve the same tool with the same arguments for a while</td><td class="tag"><a href="https://github.com/airlock-dev/airlock/pull/224">PR #224</a></td></tr>
+    <tr><td>Rules over lists</td><td>One rule for several agents or levels; a block always wins; the log names the rule</td><td class="tag">in parts</td></tr>
+    <tr><td>Saying no for longer</td><td>A refused agent does not ring again every minute</td><td class="tag">to be discussed</td></tr>
+    <tr><td>Session in the request</td><td>You see which conversation is asking</td><td class="tag"><a href="https://github.com/airlock-dev/airlock/pull/230">PR #230</a></td></tr>
+    <tr><td>Stable sessions</td><td>Rules for a session survive a restart</td><td class="tag"><a href="https://github.com/airlock-dev/airlock/pull/232">PR #232</a></td></tr>
+    <tr><td>Pass on cancellation</td><td>If the agent hangs up, the server behind it is told</td><td class="tag"><a href="https://github.com/airlock-dev/airlock/pull/228">PR #228</a></td></tr>
+    <tr><td>Read the policy</td><td>The app shows the rules that are really loaded</td><td class="tag"><a href="https://github.com/airlock-dev/airlock/pull/231">PR #231</a></td></tr>
+    <tr><td>Paged audit log</td><td>The log stays fast when it is long</td><td class="tag"><a href="https://github.com/airlock-dev/airlock/pull/229">PR #229</a></td></tr>
+    <tr><td>Services and levels</td><td>You decide about "reading on GitHub", not about forty single tools</td><td class="tag">to be discussed</td></tr>
+    <tr><td>Call chains</td><td>You see which call set off another one</td><td class="tag">planned</td></tr>
+    <tr><td>Receipt for a login</td><td>You approve a login once, the password is released for that login only</td><td class="tag">login modules only</td></tr>
+    </tbody>
+  </table>
+  <p style="margin-top:22px">Reading the code also led to four reports: <a href="https://github.com/airlock-dev/airlock/issues/214">#214</a>, <a href="https://github.com/airlock-dev/airlock/issues/215">#215</a>, <a href="https://github.com/airlock-dev/airlock/issues/216">#216</a> and <a href="https://github.com/airlock-dev/airlock/issues/217">#217</a>. State of 25 December 2026: five issues and nine pull requests are open, none merged yet.</p>
+</div></section>
+
+<section class="band tint" id="limits"><div class="in two">
+  <div><h2>Where it ends</h2>
+  <p>The gate is worth as much as you know about its gaps. The full threat model is in SECURITY.md.</p>
+  <p>One maintainer, in daily use on one server, no external audit.</p></div>
+  <ul class="limits">
+    <li><b>Only what passes through it.</b> An agent with a shell or its own API key can go around.</li>
+    <li><b>Not root.</b> Whoever controls the host can approve anything.</li>
+    <li><b>Not your judgement.</b> It shows you the arguments. Approving out of habit defeats it.</li>
+    <li><b>Not the session afterwards.</b> Once logged in to a website, an agent can do what that account can.</li>
+    <li><b>Session names are claims.</b> Agents that share a token cannot be told apart.</li>
+  </ul>
+</div></section>
+
+<section class="band" id="start"><div class="in two">
+  <div><h2>Running in about 15 minutes</h2>
+  <p>You need Docker. On one machine localhost is enough; for your phone you need a host name with HTTPS, for example through Tailscale. On NixOS there is a module.</p>
+  <p>The first start builds everything from source. That took four and a half minutes on our server.</p></div>
+<pre><code>cd compose
+cp airlock.example.yaml airlock.yaml
+cp warden.example.yaml warden.yaml
+./warden token claude-code
+./warden apply
+./warden passkey</code></pre>
+</div></section>
+</main>
+
+<footer class="band"><div class="in">Built on <a href="https://github.com/airlock-dev/airlock">Airlock</a> (MIT). Not affiliated with Airlock or any of the products named here.</div></footer>
+
+<script>
+{
+const $=(id)=>document.getElementById(id);
+const steps=['Token belongs to claude-code','Tool is in its list','No block matches','Approved by a rule'];
+const tool={ask:'elevated › merge-pull-request',allow:'read › list-issues',block:'elevated › delete-branch',none:'admin › transfer-repository'};
+// one entry per check: yes, no, or "" for not reached
+const cases={
+  ask:{r:['yes','yes','yes','no'],text:'The call is waiting. Decide.'},
+  allow:{r:['yes','yes','yes','yes'],text:'It runs at once. You find it in the log, nobody had to be asked.'},
+  block:{r:['yes','yes','no',''],text:'Refused without asking you. A block wins over every approval.'},
+  none:{r:['yes','no','',''],text:'For this agent the tool does not exist.'}};
+const paint=(name,decision)=>{
+  const c=cases[name],waits=name==='ask'&&!decision,runs=name==='allow'||decision==='approve';
+  document.querySelectorAll('#pick button').forEach((b)=>b.setAttribute('aria-pressed',String(b.dataset.case===name)));
+  $('checks').replaceChildren(...steps.map((s,i)=>{
+    const li=document.createElement('li'),b=document.createElement('b');
+    b.textContent=c.r[i]||'–';b.className={yes:'go',no:i===3?'':'stop'}[c.r[i]]||'';li.append(s,b);return li;}));
+  $('facts').children[1].textContent='github › '+tool[name];
+  $('facts').hidden=$('buttons').hidden=name!=='ask';
+  $('buttons').style.display=waits?'':'none';
+  $('you').className='box'+(waits?' wait on':runs?' on':' off')+(name==='allow'?' off':'');
+  $('you-note').textContent=waits?'push, then passkey':decision==='approve'?'approved with passkey':decision?'denied':'not asked';
+  $('gw').classList.toggle('on',name==='ask'||runs);
+  $('tools').classList.toggle('off',!runs);
+  $('result').textContent=decision==='approve'?'Approved. The gateway calls GitHub and the agent gets the answer.':decision?'Denied. GitHub never heard about it.':c.text;
+};
+$('pick').addEventListener('click',(e)=>{const b=e.target.closest('button');if(b)paint(b.dataset.case);});
+$('approve').addEventListener('click',()=>paint('ask','approve'));
+$('deny').addEventListener('click',()=>paint('ask','deny'));
+paint('ask');
+}
+</script>
+</body>
+</html>

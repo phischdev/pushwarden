@@ -1,0 +1,8 @@
+{
+  "name": "warden-login-bitwarden-cli",
+  "private": true,
+  "description": "Bitwarden's official CLI for the local-only image warden-login-bitwarden (login/Dockerfile). Same version as nixpkgs in nix/login-image.nix. GPL-3.0: never publish an image that contains it.",
+  "dependencies": {
+    "@bitwarden/cli": "2026.10.1"
+  }
+}
