@@ -127,7 +127,7 @@ We run Airlock 0.4.1 with fifteen patches, all kept as plain files in [`realm/ai
 
 ## Roadmap
 
-Planned, not built: a tested OAuth sign-in to MCP servers, a rule editor across several agents, rules per vault entry, prebuilt images.
+Planned, not built: a tested OAuth sign-in to MCP servers, a rule editor across several agents, rules per vault entry, a quickstart with the published images.
 
 ## License
 
