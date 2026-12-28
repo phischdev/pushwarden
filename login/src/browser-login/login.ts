@@ -44,7 +44,7 @@ export class LoginService {
   }
 
   /**
-   * Name and website of the one entry that matches, for the login call. Nobody is asked for this. It also says early
+   * Name and website of the one entry that matches, for the login call. Asks like any other tool. It also says early
    * what would make an approval pointless: no browser, or an entry that is paused.
    */
   async find(query: string, agent: string, signal: AbortSignal, trace: Trace = {}): Promise<{ entry: string; website: string }> {

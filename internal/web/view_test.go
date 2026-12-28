@@ -28,6 +28,20 @@ func TestShowsVerifiedAndClaimed(t *testing.T) {
 	}
 }
 
+// Airlock holds back what a read returned (review_result). It approves that only where the result was shown, and
+// Warden never gets it.
+func TestHeldResultCanOnlyBeDenied(t *testing.T) {
+	held := request("r1", "mail/read", `{}`)
+	held.Kind = "result"
+	v := newSite(t, harmless("mail/read"), held).first()
+	if v.Kind != "Read result" || len(v.Levels) != 0 || v.Deny != "Deny" {
+		t.Errorf("%+v", v)
+	}
+	if len(v.Notices) != 1 || !strings.Contains(v.Notices[0], "result is held back") {
+		t.Errorf("%q", v.Notices)
+	}
+}
+
 func TestButtonsPerRequest(t *testing.T) {
 	esc := request("r2", "fire/key", `{}`)
 	esc.Escalated = true

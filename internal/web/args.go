@@ -30,9 +30,11 @@ type argField struct {
 }
 
 type argsView struct {
-	Fields    []argField `json:"fields"`
-	Truncated bool       `json:"truncated"`
-	Hint      string     `json:"hint,omitempty"`
+	Fields []argField `json:"fields"`
+	// Total counts all fields, also those left out.
+	Total     int    `json:"total"`
+	Truncated bool   `json:"truncated"`
+	Hint      string `json:"hint,omitempty"`
 }
 
 // viewArgs shows every field separately: in one shared text block a line break in a value could fake further
@@ -54,7 +56,7 @@ func logArgs(raw json.RawMessage) argsView {
 }
 
 func argsWithin(fields []rawField, size int, full bool, argLimit, maxFields int) argsView {
-	v := argsView{Fields: []argField{}}
+	v := argsView{Fields: []argField{}, Total: len(fields)}
 	more := 0
 	if !full && len(fields) > maxFields {
 		more = len(fields) - maxFields

@@ -43,7 +43,7 @@ func TestLoginCard(t *testing.T) {
 	for _, c := range rv.What {
 		what = append(what, c.Key+"="+c.Label)
 	}
-	if got := strings.Join(who, " "); got != "everyone=all clients group:agent-a=all agent-a clients agent=agent-a" {
+	if got := strings.Join(who, " "); got != "everyone=everyone group:agent-a=all agent-a clients agent=agent-a" {
 		t.Error(got)
 	}
 	if got := strings.Join(what, " "); got != "node:login=browser-login tool=login call=account.example.com" {

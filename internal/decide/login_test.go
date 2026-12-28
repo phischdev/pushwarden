@@ -54,15 +54,15 @@ func TestLoginIsOnlyAllowedOneByOne(t *testing.T) {
 	}
 }
 
-func TestManyOnlyForOneCall(t *testing.T) {
-	for _, l := range []Level{"r|allow|everyone|tool|15m", "r|allow|group:a|node:login|15m", "r|allow|group:|call|15m"} {
+func TestGroupOnlyForOneCall(t *testing.T) {
+	for _, l := range []Level{"r|allow|group:a|tool|15m", "r|allow|group:a|node:login|15m", "r|allow|group:|call|15m"} {
 		if _, ok := ParseRule(l); ok {
 			t.Error("accepted:", l)
 		}
 	}
 	e := newEnv(t, Config{Rules: true})
-	if ls := e.d.Levels(e.al.reqs[0]); slices.ContainsFunc(ls, func(l Level) bool { return strings.Contains(string(l), "everyone") }) {
-		t.Error("all clients without a login:", ls)
+	if ls := e.d.Levels(e.al.reqs[0]); slices.ContainsFunc(ls, func(l Level) bool { return strings.Contains(string(l), "group:") }) {
+		t.Error("a group without a login:", ls)
 	}
 }
 

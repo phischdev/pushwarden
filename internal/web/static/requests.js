@@ -118,7 +118,7 @@ export function createRequests(on) {
       const full = await api('GET', `/api/requests/${encodeURIComponent(card.request.id)}/args`);
       if (full.shown !== card.request.shown) { await load(); throw new Failure('The request has changed. Take another look.', 'changed'); }
       card.full = full;
-      buildArgs(card, loadArgs);
+      buildArgs(card);
     } catch (err) { showError(err); }
   }
 

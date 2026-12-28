@@ -69,6 +69,8 @@ func (a *App) viewRequest(ctx context.Context, cover *decide.Coverage, r airlock
 		v.Notices = append(v.Notices, "The approval is on its way. If this stays, the outcome is unclear and you can only deny.")
 	case claim == store.ClaimDone:
 		v.Notices = append(v.Notices, "Already done.")
+	case r.Kind == "result":
+		v.Notices = append(v.Notices, "The tool has run and its result is held back. Warden can't show the result, so you can only deny it here.")
 	case r.Kind != "call":
 		v.Notices = append(v.Notices, "This is not a tool call. You can only deny it here.")
 	case len(levels) == 0:
@@ -157,6 +159,8 @@ func kindLabel(kind string) string {
 		return "Plan"
 	case "question":
 		return "Question"
+	case "result":
+		return "Read result"
 	}
 	return "Unknown kind"
 }

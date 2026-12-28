@@ -31,7 +31,7 @@ function build(): McpServer {
   server.registerTool(
     'find',
     {
-      description: 'Find the saved login for a website. Returns entry and website, which login needs. No credentials, no approval.',
+      description: 'Find the saved login for a website. Returns entry and website, which login needs. No credentials. May wait for an approval.',
       inputSchema: {
         query: z
           .string()

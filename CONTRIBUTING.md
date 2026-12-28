@@ -8,7 +8,7 @@ Bug reports and questions are welcome. Before a larger change, please open an is
 |---|---|
 | App and configuration (`warden render`) | `go test ./...` |
 | App, browser code | `node --test internal/web/testdata/*.test.mjs` |
-| Airlock patches | `nix flake check` |
+| Airlock fork, configuration | `nix flake check` |
 | Login modules | `cd login && npm ci --ignore-scripts && npm run typecheck && npm test` |
 | `./warden` command | `/bin/bash compose/e2e/wrapper.test.sh` (no Docker needed; on macOS this is bash 3.2) |
 | Shell scripts | `shellcheck`, see [`ci.yml`](.github/workflows/ci.yml) |

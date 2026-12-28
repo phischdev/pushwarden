@@ -14,6 +14,7 @@
 .client-part li > span:not(.dot) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .client-part li small { flex: none; color: var(--soft); font-size: .82rem; }
 .client-part li .groups { flex: 1 0 100%; overflow-wrap: anywhere; }
+.client-part li.tone .groups { padding-left: 18px; }
 .client-foot { display: flex; justify-content: space-between; margin: 0 -8px; }
 .client-foot button { padding: 6px 8px; min-height: 40px; font-size: .9rem; font-weight: 600; }
 .node-head .paused { color: var(--danger); font-weight: 650; }
@@ -22,10 +23,19 @@
 .notice.clash { display: flex; justify-content: space-between; gap: 10px; width: 100%; min-height: 40px; align-items: center; margin: 10px 0 0; padding: 7px 12px; font-size: .86rem; font-weight: 600; text-align: left; }
 .call { transition: background .4s; }
 .call.shown { background: color-mix(in srgb, var(--danger) 14%, var(--card)); }
-/* No rules */
-#rules .rest { padding: 22vh 12px 0; text-align: center; color: var(--soft); }
-.rule-foot.fixed { margin: 10px 0 0; gap: 6px; color: var(--soft); }
-.rule-foot.fixed svg { flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+/* Two areas: the user's own rules, and those only airlock.yaml can change. */
+.rule-area { margin-top: 20px; }
+.rule-area + .rule-area { margin-top: 32px; }
+.rule-area h2 { display: flex; align-items: center; gap: 7px; margin: 0 4px; }
+.rule-area .day { margin-top: 12px; }
+.rule-area > .about { margin: 4px 4px 10px; }
+.tool-names { margin: 0; font-size: .85rem; }
+.tool-names summary { width: fit-content; padding-right: 12px; outline-offset: -5px; }
+.tool-names ul { list-style: none; margin: 0 0 4px; padding: 0 0 0 1em; }
+.tool-names li { padding: 3px 0; overflow-wrap: anywhere; }
+.call .tool-names { margin-left: calc(3.4rem + 8px); }
+.client-part .tool-names { flex: 1 0 100%; padding-left: 18px; }
+.client-part .tool-names ul { padding-left: 1em; }
 #rules .none { margin: 18px 4px; }
 
 /* Catalog: a tree of services, groups and tools. */
@@ -51,4 +61,9 @@
 .unsorted ul { list-style: none; margin: 8px 0 0; padding: 0; font-size: .86rem; }
 .unsorted li { padding: 6px 0; overflow-wrap: anywhere; }
 .unsorted li span { display: block; opacity: .85; }
+.unsorted li small { margin-left: 8px; opacity: .85; }
 @media (prefers-reduced-motion: reduce) { .node-head .turn { transition: none; } }
+.call.rule .chip .icon { vertical-align: -.15em; margin-right: 4px; }
+/* Wide enough for “May not” on one line. */
+.call.rule .axis { grid-template-columns: 3.4rem minmax(0, 1fr); }
+.call.rule .axis > span { white-space: nowrap; }

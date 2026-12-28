@@ -89,3 +89,16 @@ func TestLogShowsParameters(t *testing.T) {
 		t.Error("only _airlock means no parameters")
 	}
 }
+
+// A held read ran, but the agent only gets its result if the user shares it.
+func TestOutcomeOfHeldResult(t *testing.T) {
+	for last, want := range map[string]string{"result_shared": "allowed", "result_withheld": "blocked"} {
+		var c call
+		for _, r := range []string{"received", "dispatched", "success", last} {
+			c.rows = append(c.rows, airlock.AuditRow{Result: r})
+		}
+		if got := outcome(c); got != want {
+			t.Errorf("%s: %s, want %s", last, got, want)
+		}
+	}
+}

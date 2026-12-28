@@ -103,8 +103,14 @@ await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'light' 
 answer = call('claude-code', TOKEN_CLAUDE_CODE, 'github_elevated_merge-pull-request', { repository: 'acme/website', pull_number: 128, merge_method: 'squash', _airlock: { reason: 'All checks are green and the review is approved.' } }, 'claude-code:release-notes');
 await page.waitForFunction(() => document.body.innerText.includes('acme/website'), { timeout: 15000 });
 await sleep(2500); await shot('request');
-await decide('Approve', answer, () => page.evaluate(() => [...document.querySelectorAll('#requests [role=radio]')].find((b) => b.textContent === '15 min')?.click())); ok('approved for 15 minutes');
-assert.match(textOf(await call('claude-code', TOKEN_CLAUDE_CODE, 'github_elevated_merge-pull-request', { repository: 'acme/website', pull_number: 129, _airlock: { reason: 'Checking the quickstart.' } }, 'claude-code:release-notes')), /done/); ok('second call runs under that rule');
+// "15 min" alone covers only the same arguments; the tap on the tool widens the rule to all its calls.
+const pick = (...labels) => () => page.evaluate((ls) => { for (const l of ls) [...document.querySelectorAll('#requests [role=radio]')].find((b) => b.textContent === l)?.click(); }, labels);
+await decide('Approve', answer, pick('15 min')); ok('these arguments approved for 15 minutes');
+const merge = (pull_number) => call('claude-code', TOKEN_CLAUDE_CODE, 'github_elevated_merge-pull-request', { repository: 'acme/website', pull_number, _airlock: { reason: 'Checking the quickstart.' } }, 'claude-code:release-notes');
+answer = merge(129);
+assert.equal(await Promise.race([answer.then(() => 'ran'), page.waitForFunction(() => document.querySelector("#requests").textContent.includes("129"), { timeout: 15000 }).then(() => 'asks')]), 'asks');
+await decide('Approve', answer, pick('merge-pull-request', '15 min')); ok('other arguments ask again; the tool approved for 15 minutes');
+assert.match(textOf(await merge(130)), /done/); ok('a call with new arguments runs under that rule');
 answer = call('newsletter-bot', TOKEN_NEWSLETTER_BOT, 'mail_elevated_send-message', { to: 'team@example.com', subject: 'Weekly digest', _airlock: { reason: 'Checking the quickstart.' } });
 await decide('Deny', answer);
 for (const t of ['list-issues', 'get-file']) await call('codex', TOKEN_CODEX, `github_read_${t}`, { repository: 'acme/website' });

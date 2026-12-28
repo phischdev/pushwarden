@@ -109,6 +109,7 @@ func viewRules(list, all []airlock.Rule, decisions []store.LogEntry, names map[s
 			v.Exact = v.Website == ""
 		}
 		v.Who, v.What = ruleWho(g, e.AgentSession), ruleWhat(g)
+		setKinds(&v, g)
 		v.Text = ruleText(g, e.AgentSession)
 		if v.Group == groupTime {
 			v.Expires = utc(g.ExpiresAt)

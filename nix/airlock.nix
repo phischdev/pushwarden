@@ -1,25 +1,24 @@
-# Airlock with the Warden patches, built with Nix. Not what runs in the realm (Docker builds that, realm/airlock/Dockerfile).
-# It only answers: do the patches apply, and does exactly this Airlock version accept the configuration?
-# The commit stands in the Dockerfile alone and the patches in realm/airlock/series alone, so both builds stay the same.
+# Our fork of Airlock, built with Nix. Not what runs in the realm (Docker builds that, realm/airlock/Dockerfile).
+# It only answers: do its tests pass, and does exactly this version accept the configuration?
+# The commit stands in the Dockerfile alone, so both builds stay the same.
 { pkgs }:
 let
   inherit (pkgs) lib;
-  dir = ../realm/airlock;
-  dockerfile = builtins.readFile (dir + "/Dockerfile");
+  dockerfile = builtins.readFile ../realm/airlock/Dockerfile;
   rev = lib.head (lib.splitString " " (lib.elemAt (lib.splitString "airlock.git#" dockerfile) 1));
 
-  series = lib.filter (l: l != "" && !lib.hasPrefix "#" l) (lib.splitString "\n" (builtins.readFile (dir + "/series")));
-  unlisted = lib.subtractLists series (lib.filter (lib.hasSuffix ".patch") (lib.attrNames (builtins.readDir dir)));
-  patches = assert lib.assertMsg (unlisted == [ ]) "realm/airlock/series does not name: ${toString unlisted}";
-    map (lib.removeSuffix ".patch") series;
+  # Airlock's main, where our branches start. Only to tell which tests are ours.
+  upstream = pkgs.fetchFromGitHub {
+    owner = "airlock-dev"; repo = "airlock"; rev = "65b2639af8fa5bb0017c264814f63d0b410a0540";
+    hash = "sha256-MoiT1/RtRwfEVoeMx8anIFd9SO10lVuuQhP61SQ+mqw=";
+  };
   nodejs = pkgs.nodejs_22;
 
   airlock = pkgs.buildNpmPackage {
     pname = "airlock-warden";
     version = builtins.substring 0 7 rev;
-    src = pkgs.fetchFromGitHub { owner = "airlock-dev"; repo = "airlock"; inherit rev; hash = "sha256-+CtzTSvQVidW2EZLIDxT0qfEmkMxNCJ4L6ewIWL1sLA="; };
+    src = pkgs.fetchFromGitHub { owner = "phischdev"; repo = "airlock"; inherit rev; hash = "sha256-93BFrkW3QCRzajtgLqtLTx95d0SPUnhGNeQjAswkOH0="; };
     npmDepsHash = "sha256-g4+vPPuDGqkfrtgMyBe3MilxWr/7xql7zlYXQoeqzd0=";
-    patches = map (n: dir + "/${n}.patch") patches;
     inherit nodejs;
     # As in the Dockerfile: no package runs its own code while installing.
     npmFlags = [ "--ignore-scripts" ];
@@ -39,7 +38,7 @@ let
   '';
 in
 {
-  inherit airlock rev patches;
+  inherit airlock rev;
 
   # renderCheck: warden render with a placeholder secret and without tokens, then checkConfig.
   renderCheck = { warden, wardenYaml, providersYaml }: pkgs.runCommand "warden-render-check" { } ''
@@ -54,13 +53,15 @@ in
     sed -E 's/token_sha256: "[^"]*"/token_sha256: "${lib.concatStrings (lib.genList (_: "0") 64)}"/' "$textPath" > airlock.yaml
     ${checkConfig}'';
 
-  # The tests inside the patches. Slow, so only in "nix flake check", not when a server is built.
-  patchTests = airlock.overrideAttrs (old: {
+  # Every test file our fork adds or changes. Airlock's other tests run in the fork, not here: some depend on tight timing
+  # and fail on a busy machine. Slow, so only in "nix flake check", not when a server is built.
+  tests = airlock.overrideAttrs (old: {
     pname = "airlock-warden-tests";
     nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.python3 ];
     buildPhase = ''
       npm_config_nodedir=${nodejs} npm rebuild better-sqlite3 --build-from-source
-      HOME=$PWD npx --no-install vitest run --testTimeout=60000 --hookTimeout=60000 test/warden-*.test.ts test/stable-session-ids.test.ts test/legacy-cancel.test.ts test/middleware/core-middlewares.test.ts test/cli-adapter.test.ts
+      ours=$({ diff -rqN ${upstream}/test test || true; } | awk '{ print $4 }' | grep '\.test\.ts$'); [ -n "$ours" ]; echo "$ours"
+      HOME=$PWD npx --no-install vitest run --testTimeout=60000 --hookTimeout=60000 $ours
     '';
     installPhase = "touch $out";
   });

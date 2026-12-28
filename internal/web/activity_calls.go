@@ -47,6 +47,8 @@ func outcome(c call) string {
 	switch {
 	case seen["error"]:
 		return "error"
+	case seen["result_withheld"]: // the call ran, but its result was held back from the agent
+		return "blocked"
 	case seen["success"]:
 		return "allowed"
 	case seen["hitl_timeout"]:

@@ -1,5 +1,5 @@
 /**
- * The receipt: how the store knows that the user approved exactly this login (realm/airlock/, approval_receipt on the provider).
+ * The receipt: how the store knows that the user approved exactly this login (approval_receipt on the provider, docs/patches.md).
  *
  *   Airlock -> browser-login   RECEIPT      a random id, only if the login was approved or covered by a rule in Warden
  *   browser-login -> Airlock   RECEIPT      the same id with secrets/get; valid once and while that login runs

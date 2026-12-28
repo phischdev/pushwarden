@@ -86,6 +86,9 @@ func TestApproveLoginForMany(t *testing.T) {
 	if err != nil || res.IDs[0] != "r1" || !strings.Contains(body, `"effect":"deny"`) || !strings.Contains(body, `[{"kind":"everyone"}]`) {
 		t.Error(res, err, body)
 	}
+	if _, err = c.Approve(t.Context(), "r1", &Grant{Scope: "tool", Tool: "mj/x", DurationMS: 5, Who: Node{Kind: "everyone"}}); err != nil || !strings.Contains(body, `"what":[{"kind":"tool","tool":"mj/x"}]`) {
+		t.Error(body, err)
+	}
 	status, answer = 400, `{"error":"what.0.kind: invalid","field":"what","index":0}`
 	if _, err = c.Approve(t.Context(), "r1", &Grant{Scope: "call", DurationMS: 5, Who: Node{Kind: "everyone"}}); err != ErrScopeUnsupported {
 		t.Error("old Airlock:", err)

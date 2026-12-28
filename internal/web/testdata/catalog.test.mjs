@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as c from '../static/catalog.js';
+import { button, el, text } from './page.mjs';
 
 // Group names are free to choose, the page must not expect any.
 const nodes = [{ key: 'tv', label: 'tv', children: [
@@ -27,4 +28,11 @@ test('searchNodes: all words, also in description and original name', () => {
 
 test('searchNodes: also by the name the agent sees', () => {
   assert.deepEqual(c.searchNodes(c.flatten(nodes), 'tv_admin_install').map((n) => n.key), ['mj/fire-tv__install_apk']);
+});
+
+test('tools without a service: says which ones a client can call', async () => {
+  const root = el('div'), data = { nodes: [], connections: [], unsorted: [{ name: 'store/get', callable: true }, { name: 'store/odd' }] };
+  await c.createCatalog({ root, el, button, api: async () => data, searchField: () => ({ node: el('div'), input: { value: '' } }),
+    isOpen: () => true, isBusy: () => false, onWorked() {}, onError(e) { throw e; } }).open();
+  assert.match(text(root), /In no service: 2 .*only if its own entry there names it\. store\/get a client can call it store\/odd/);
 });

@@ -1,5 +1,5 @@
 /**
- * The call chain (realm/airlock/, patch call-chain; W3C Trace Context in _meta as MCP SEP-414 has it).
+ * The call chain (docs/patches.md, patch/call-chain; W3C Trace Context in _meta as MCP SEP-414 has it).
  *
  *   Airlock -> browser-login   TRACEPARENT   names the agent's find or login call
  *   browser-login -> Airlock   TRACEPARENT   the same value, unchanged, with every follow-up call (resolve, get, refresh)

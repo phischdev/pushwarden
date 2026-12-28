@@ -61,6 +61,20 @@ for (const [name, create] of Object.entries({ file, bitwarden })) {
     await assert.rejects(backend.item('https://shop.test/login'), AmbiguousEntry);
   });
 
+  // find can be on allow for an agent, so a search must not tell anything about an entry that find does not return
+  test(`${name}: username, notes, id and path look like no match`, async () => {
+    const { backend, change } = await create();
+    const github = { ...entry('GitHub', 'p', '7f3k9aaa-0000', 'https://github.com/reset/7f3k9'), notes: 'recovery 7f3k9-qx2mv' };
+    github.login!.username = 'erika';
+    const other = { ...entry('Bücher', 'p', 'id-b', 'https://books.example.org/'), notes: 'my github recovery' };
+    await change([github, other]);
+    await backend.refresh();
+    for (const q of ['7f3k9', 'qx2mv', 'erika', 'github 7f', 'github erika', 'git recovery', '7f3k9aaa', 'github reset', 'recovery', 'com 7f']) assert.equal(await backend.item(q), null, q);
+    // "GitHub" is also in the notes of the other entry: that must not make it ambiguous
+    for (const q of ['git', 'hub GIT', 'github.com', 'git com', 'https://github.com/login']) assert.equal((await backend.item(q))?.name, 'GitHub', q);
+    for (const q of ['bücher', 'BUCHER', 'books', 'büch example']) assert.equal((await backend.item(q))?.name, 'Bücher', q);
+  });
+
   test(`${name}: a change arrives with refresh, a new entry on its own`, async () => {
     const { backend, change } = await create();
     await backend.names();
@@ -138,4 +152,17 @@ test('bitwarden: a failed sync after an unknown name also starts the pause', asy
   server('offline');
   for (const q of ['no 1', 'no 2', 'no 3']) assert.equal(await backend.item(q), null);
   assert.equal(syncs() - before, 1);
+});
+
+test('bitwarden: a hit only in the notes or the username takes the same way as no match', async () => {
+  const { start, server, syncs } = fake();
+  const secret = { ...entry('shop'), notes: 'pin 4711', login: { ...entry('shop').login, username: 'erika' } };
+  server('ok', [secret, { ...secret, id: '2', name: 'mail' }]);
+  for (const q of ['nothing', '4711', 'erika', 'shop 4711']) {
+    const backend = start(() => 1); // new for each: the pause after a sync would hide the difference
+    await backend.refresh();
+    const before = syncs();
+    assert.equal(await backend.item(q), null, q);
+    assert.equal(syncs() - before, 1, q);
+  }
 });

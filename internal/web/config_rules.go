@@ -19,7 +19,11 @@ type configRuleView struct {
 	Text  string      `json:"text"`
 	Who   []crumbView `json:"who"`
 	What  []crumbView `json:"what"`
-	Clash *clashView  `json:"clash,omitempty"`
+	// Tools: the names behind “2 of 3 tools”, the only case where What does not say what is meant.
+	Tools []string `json:"tools,omitempty"`
+	// Note: only for tools without a service (outside.go).
+	Note  string     `json:"note,omitempty"`
+	Clash *clashView `json:"clash,omitempty"`
 }
 
 func (a *App) configRules(w http.ResponseWriter, r *http.Request) {
@@ -34,12 +38,11 @@ func (a *App) configRules(w http.ResponseWriter, r *http.Request) {
 func buildConfigRules(p airlock.Policy, rules []airlock.Rule) []configRuleView {
 	out := []configRuleView{}
 	root := policyTree(p, nil)
-	bases := []airlock.Decision{airlock.DecisionDeny, airlock.DecisionAllow}
-	if !tellsNone(p) {
-		bases = bases[1:]
-	}
+	// A clash counts only the tools the rule itself is about.
+	services, outside := p, p
+	services.Outside, outside.Tools = nil, nil
 	for _, agent := range slices.Sorted(slices.Values(p.Agents)) {
-		for _, base := range bases {
+		for _, base := range []airlock.Decision{airlock.DecisionDeny, airlock.DecisionAllow} {
 			has := map[string]bool{}
 			for _, t := range p.Tools {
 				// A tool without a level is forbidden until it has one; the catalog shows that under “Unsorted”.
@@ -49,15 +52,12 @@ func buildConfigRules(p airlock.Policy, rules []airlock.Rule) []configRuleView {
 				}
 			}
 			for _, c := range cover(root, nil, has) {
-				v := configRuleView{agent: agent, Deny: base == airlock.DecisionDeny, Who: []crumbView{{Label: short(agent, nameLimit), On: true}}}
-				for _, label := range c.path {
-					v.What = append(v.What, crumbView{Label: label})
-				}
-				v.What[len(v.What)-1].On = true
-				v.Text = v.Who[0].Label + map[bool]string{true: " may never use ", false: " may always use "}[v.Deny] + strings.Join(c.path, " › ")
-				if !v.Deny {
-					v.Clash = clash([]unit{{agent: agent}}, c.tools, rules, p)
-				}
+				out = append(out, configRule(agent, base, c, rules, services))
+			}
+			outside.Outside = where(p.Outside, func(t airlock.PolicyTool) bool { return t.Agents[agent].Base == base })
+			for _, c := range byServer(outside.Outside) {
+				v := configRule(agent, base, c, rules, outside)
+				v.Note = map[bool]string{true: outsideDeny, false: outsideAllow}[v.Deny]
 				out = append(out, v)
 			}
 		}
@@ -65,40 +65,43 @@ func buildConfigRules(p airlock.Policy, rules []airlock.Rule) []configRuleView {
 	return out
 }
 
-// tellsNone: older Airlock versions also report “deny” for everything a client does not have at all. An explicit
-// ban cannot be recognised then, and hundreds of false ones would be listed.
-func tellsNone(p airlock.Policy) bool {
-	return slices.ContainsFunc(p.Tools, func(t airlock.PolicyTool) bool {
-		for _, a := range t.Agents {
-			if a.Base == airlock.DecisionNone {
-				return true
-			}
-		}
-		return false
-	})
+func configRule(agent string, base airlock.Decision, c covered, rules []airlock.Rule, p airlock.Policy) configRuleView {
+	v := configRuleView{agent: agent, Deny: base == airlock.DecisionDeny, Tools: c.names, Who: []crumbView{{Label: short(agent, nameLimit), On: true, Kind: "agent"}}}
+	for _, label := range c.path {
+		v.What = append(v.What, crumbView{Label: label, Kind: "node"})
+	}
+	last := &v.What[len(v.What)-1]
+	last.On, last.Kind = true, c.kind
+	v.Text = v.Who[0].Label + map[bool]string{true: " may never use ", false: " may always use "}[v.Deny] + strings.Join(c.path, " › ")
+	if !v.Deny {
+		v.Clash = clash([]unit{{agent: agent}}, c.tools, rules, p)
+	}
+	return v
 }
 
 // covered: a level in words and the tools it stands for.
 type covered struct {
 	path  []string
 	tools []airlock.Node
+	names []string // only if the path counts the tools instead of naming them
+	kind  string   // of the last step: node or tool, like crumbView.Kind
 }
 
 // cover describes the tools in has with as few levels as possible. If only some tools of a group match, it says
-// how many.
+// how many and names them.
 func cover(n nodeView, path []string, has map[string]bool) []covered {
 	hit, total := tally(n, has)
 	switch {
 	case hit == 0:
 		return nil
 	case hit == total && len(path) == 0:
-		return []covered{{[]string{"everything"}, toolsIn(n, nil)}}
+		return []covered{{path: []string{"every service"}, tools: toolsIn(n, nil), kind: "node"}}
 	case hit == total:
-		return []covered{{path, toolsIn(n, nil)}}
+		return []covered{{path: path, tools: toolsIn(n, nil), kind: "node"}}
 	}
 	var out []covered
 	var tools, mine []airlock.Node
-	label := ""
+	var names []string
 	for _, c := range n.Children {
 		if len(c.Children) > 0 {
 			out = append(out, cover(c, append(slices.Clone(path), c.Label), has)...)
@@ -106,14 +109,16 @@ func cover(n nodeView, path []string, has map[string]bool) []covered {
 		}
 		tools = toolsIn(c, tools)
 		if has[c.Key] {
-			mine, label = toolsIn(c, mine), c.Label
+			mine, names = toolsIn(c, mine), append(names, c.Label)
 		}
 	}
-	if len(mine) > 1 {
-		label = fmt.Sprintf("%d of %d tools", len(mine), len(tools))
-	}
-	if len(mine) > 0 {
-		out = append(out, covered{append(slices.Clone(path), label), mine})
+	switch len(mine) {
+	case 0:
+	case 1:
+		out = append(out, covered{path: append(slices.Clone(path), names[0]), tools: mine, kind: "tool"})
+	default:
+		label := fmt.Sprintf("%d of %d tools", len(mine), len(tools))
+		out = append(out, covered{path: append(slices.Clone(path), label), tools: mine, names: names, kind: "tool"})
 	}
 	return out
 }

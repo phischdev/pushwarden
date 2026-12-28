@@ -187,15 +187,18 @@ func (c *Client) PauseClient(ctx context.Context, agent, mark string) error {
 	return c.send(ctx, http.MethodPost, "/hitl/rules", body, false)
 }
 
-// approveRule decides an open request with a rule for a group or everyone, for exactly this call or a node.
+// approveRule decides an open request with a rule for a group or everyone, for exactly this call, a tool or
+// a node.
 // Airlock reads from the request which call is meant. Like Approve: exactly once, never repeated.
 func (c *Client) approveRule(ctx context.Context, id string, g Grant) (Approved, error) {
 	what := rawWhat{Kind: "call"}
 	switch {
-	case g.SessionOnly || g.Scope != "call" && g.Scope != "node":
+	case g.SessionOnly || g.Scope != "call" && g.Scope != "node" && (g.Scope != "tool" || g.Tool == ""):
 		return Approved{}, fmt.Errorf("airlock: scope %q does not work here", g.Scope)
 	case g.Scope == "node":
 		what = rawWhat{Kind: "node", Node: g.Node}
+	case g.Scope == "tool":
+		what = rawWhat{Kind: "tool", Tool: g.Tool}
 	}
 	who := rawWho{Kind: g.Who.Kind}
 	switch {

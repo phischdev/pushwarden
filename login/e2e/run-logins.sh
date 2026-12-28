@@ -36,7 +36,7 @@ idb session_not_transferable -
 sso needs_human_sso -
 injection wrong_credentials -
 double entry_unavailable -
-missing entry_unavailable -
+nothing entry_unavailable -
 id-first logged_in Welcome
 id-first-wrong logged_in_unconfirmed /login
 public-home logged_in_unconfirmed Welcome

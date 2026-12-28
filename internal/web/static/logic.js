@@ -227,3 +227,11 @@ export function timeline(el, start, end) {
     },
   };
 }
+
+// middle shortens a long value for one line and keeps its end: for a path or file name, that is what tells two apart.
+export function middle(text, max = 32) {
+  const chars = [...text.replace(/\s+/g, ' ')];
+  if (chars.length <= max) return chars.join('');
+  const head = Math.floor((max - 3) / 3);
+  return `${chars.slice(0, head).join('')} … ${chars.slice(head + 3 - max).join('')}`;
+}

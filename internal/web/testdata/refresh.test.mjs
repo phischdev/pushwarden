@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createClients } from '../static/clients.js';
 import { latest } from '../static/logic.js';
 import { createRules } from '../static/rules.js';
+import { button, el, find } from './page.mjs';
 
 const LIMIT = { timeout: 5000 }; // a flow that never ends fails instead of hanging
 const tick = () => new Promise(setImmediate);
@@ -27,13 +28,6 @@ test('latest: a failed run does not block the next', LIMIT, async () => {
   await assert.rejects(run());
   await assert.rejects(run());
 });
-
-// Just enough of a page: elements remember their children, buttons can be found by their text.
-function el(tag, props = {}, ...kids) {
-  return { tag, props, kids: kids.filter((k) => k != null), hidden: false, setAttribute() {}, append(...k) { this.kids.push(...k); }, replaceChildren(...k) { this.kids = k; } };
-}
-const button = (text, cls, onclick) => el('button', { onclick }, text);
-const find = (e, text) => (e.kids?.includes(text) && e.props.onclick ? e : (e.kids || []).reduce((hit, k) => hit || find(k, text), null));
 
 // server: answers a GET with the state from when it was asked, but only once the test calls release().
 function server(state) {
@@ -66,7 +60,7 @@ for (const fail of [null, Object.assign(new Error('unclear'), { code: 'unknown' 
   });
 
   test(`clients: pausing during a refresh shows the new state (${how})`, LIMIT, async () => {
-    const client = (paused) => [{ key: 'a:x', label: 'x', name: 'x', detail: { services: [], rules: [], fixed: [], paused } }];
+    const client = (paused) => [{ key: 'a:x', label: 'x', name: 'x', detail: { services: [], outside: [], rules: [], fixed: [], paused } }];
     const root = el('div'), failed = [], s = server({ now: client(null), after: client({ rule: 1, text: 'p' }), fail });
     const clients = createClients({ ...common, root, api: s.api, onFail: (err) => failed.push(err) });
     clients.open(); await s.release();

@@ -16,6 +16,8 @@ type Grant struct {
 	DurationMS  int64  `json:"duration_ms"`
 	SessionOnly bool   `json:"session_only,omitempty"`
 	Deny        bool   `json:"-"`
+	// Tool: the raw name, needed with scope "tool" if Who is set. A rule over lists does not take it from the request.
+	Tool string `json:"-"`
 	// Who: a group or everyone instead of just the client (kind "group" or "everyone"), and always set with
 	// scope "node". Airlock then creates a rule over lists and decides the request in the same step.
 	Who Node `json:"-"`

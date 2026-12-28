@@ -1,5 +1,7 @@
-// The catalog in the “Rules” tab, only for looking: all tools as a tree, with search. Rules are under “Active”
+// The catalog (“Tools”) in the “Rules” tab, only for looking: all tools as a tree, with search. Rules are under “Active”
 // (rules.js). The tree comes from Airlock (catalog.go); which levels exist and what they are called is up to the config.
+
+import { WRENCH } from './icons.js';
 
 export const flatten = (nodes, path = []) => nodes.flatMap((n) => [{ ...n, path: [...path, n.label] }, ...flatten(n.children || [], [...path, n.label])]);
 
@@ -17,7 +19,7 @@ export function searchNodes(flat, q) {
 // the MCP servers: a foreign server could pose as something familiar with them.
 const ICONS = {
   service: 'M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0zM12 17v4',
-  tool: 'M14.7 6.3a4 4 0 0 0-5.2 5.2l-5.6 5.6a1.9 1.9 0 0 0 2.7 2.7l5.6-5.6a4 4 0 0 0 5.2-5.2l-2.5 2.5-2.7-.7-.7-2.7z',
+  tool: WRENCH,
 };
 // In the tree a service is just “firetv”, a level “firetv:elevated”, and a tool has its raw name with a “/”.
 export const iconOf = (n) => (n.children?.length ? (/^[^/:]+$/.test(n.key) ? 'service' : '') : 'tool');
@@ -37,7 +39,7 @@ export function createCatalog({ root, el, button, api, searchField, isOpen, isBu
   const open = new Set();
 
   const find = () => { clearTimeout(typing); q = search.value.trim(); shown = SHOWN; draw(); };
-  const { node: field, input: search } = searchField({ placeholder: 'Search tools …', label: 'Search the catalog',
+  const { node: field, input: search } = searchField({ placeholder: 'Search tools …', label: 'Search tools',
     onInput: () => { clearTimeout(typing); typing = setTimeout(find, 150); }, onClear: find });
   const tree = el('div', {});
   root.replaceChildren(field, tree);
@@ -82,8 +84,8 @@ export function createCatalog({ root, el, button, api, searchField, isOpen, isBu
   function unsorted() {
     if (!data.unsorted.length) return null;
     return el('details', { class: 'notice warn unsorted' }, el('summary', {}, `In no service: ${data.unsorted.length}`),
-      el('p', {}, 'These tools belong to no service in airlock.yaml (tool_groups), so no client sees them.'),
-      el('ul', {}, ...data.unsorted.map((t) => el('li', {}, el('b', {}, t.name), t.description ? el('span', {}, t.description) : null))));
+      el('p', {}, 'These tools belong to no service in airlock.yaml (tool_groups). A client can call one only if its own entry there names it.'),
+      el('ul', {}, ...data.unsorted.map((t) => el('li', {}, el('b', {}, t.name), t.callable ? el('small', {}, 'a client can call it') : null, t.description ? el('span', {}, t.description) : null))));
   }
 
   function draw() {

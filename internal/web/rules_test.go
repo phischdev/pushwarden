@@ -33,7 +33,7 @@ func (f *ruleAirlock) RevokeGrant(_ context.Context, id string) error {
 }
 
 func TestRuleChoicesAreBreadcrumbs(t *testing.T) {
-	r := request("r1", "firetv/elevated:install-apk", `{}`)
+	r := request("r1", "firetv/elevated:install-apk", `{"path":"/a.apk","replace":true}`)
 	r.Session = "agent-a:project-x"
 	r.Nodes = []string{"firetv", "firetv:elevated"}
 	s := newSite(t, decide.Config{Rules: true}, r)
@@ -48,11 +48,16 @@ func TestRuleChoicesAreBreadcrumbs(t *testing.T) {
 	for _, c := range v.Rules.What {
 		what = append(what, c.Key+"="+c.Label)
 	}
-	if !slices.Equal(who, []string{"agent=agent-a", "session=this session"}) || v.Rules.Who[0].Claimed || !v.Rules.Who[1].Claimed {
+	if !slices.Equal(who, []string{"everyone=everyone", "agent=agent-a", "session=this session"}) || v.Rules.Who[1].Claimed || !v.Rules.Who[2].Claimed {
 		t.Errorf("%+v", v.Rules.Who)
 	}
-	if !slices.Equal(what, []string{"node:firetv=firetv", "node:firetv:elevated=elevated", "tool=install-apk"}) {
-		t.Error(what)
+	if !slices.Equal(what, []string{"node:firetv=firetv", "node:firetv:elevated=elevated", "tool=install-apk", "call=args"}) || v.Args.Total != 2 {
+		t.Error(what, v.Args.Total)
+	}
+	// Without arguments, “exactly these” would say nothing.
+	r.Args = []byte(`{}`)
+	if w := ruleChoices(r).What; w[len(w)-1].Key != "tool" {
+		t.Error(w)
 	}
 	// The session is in the Who row, not again under “claimed”.
 	for _, g := range v.Groups {

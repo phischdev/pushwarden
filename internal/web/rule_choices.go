@@ -6,8 +6,8 @@ import (
 	"github.com/phischdev/pushwarden/internal/airlock"
 )
 
-// ruleChoices: both rows as breadcrumbs from broad to narrow: Who “agent-a › project-x”, What “firetv › elevated ›
-// list-build-profiles”. The page preselects the narrowest.
+// ruleChoices: both rows as breadcrumbs from broad to narrow: Who “everyone › agent-a › project-x”, What “firetv ›
+// elevated › install-apk › args”. The page preselects the narrowest.
 func ruleChoices(r airlock.Request) *rulesView {
 	// Nodes of the tool tree, broad first; "
 	// " separates the axes in a rule level.
@@ -20,15 +20,18 @@ func ruleChoices(r airlock.Request) *rulesView {
 	if r.OneByOne() {
 		return exactChoices(r, ns)
 	}
-	rv := &rulesView{Who: []choiceView{{Key: "agent", Label: short(r.AgentID, nameLimit)}}}
+	rv := &rulesView{Who: []choiceView{{Key: "everyone", Label: "everyone"}, {Key: "agent", Label: short(r.AgentID, nameLimit)}}}
 	if r.Session != "" {
 		rv.Who = append(rv.Who, sessionChoice())
 	}
 	for _, p := range ns {
 		rv.What = append(rv.What, choiceView{Key: p, Label: short(lastPart(p), nameLimit)})
 	}
-	// The tool is the narrowest step: a separate “call” (same arguments) would be the same.
 	rv.What = append(rv.What, choiceView{Key: "tool", Label: short(lastPart(r.Display()), nameLimit)})
+	// The narrowest step: only with exactly these arguments. Without arguments it would say the same as the tool.
+	if len(splitArgs(r.Args)) > 0 {
+		rv.What = append(rv.What, choiceView{Key: "call", Label: "args"})
+	}
 	return rv
 }
 

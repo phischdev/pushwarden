@@ -12,7 +12,7 @@ let
   airlock = import ./airlock.nix { inherit pkgs; };
 
   # What Docker builds on the server
-  airlockFiles = [ "Dockerfile" "series" ] ++ map (n: "${n}.patch") airlock.patches;
+  airlockFiles = [ "Dockerfile" ]; # names the commit of the fork, so a new commit is a new tag
   probeFiles = [ "Dockerfile" "package.json" "package-lock.json" "server.mjs" ];
   buildFiles = map (n: "airlock/${n}") airlockFiles ++ map (n: "probe/${n}") probeFiles;
   source = name: ../realm + "/${name}";

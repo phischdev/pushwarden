@@ -36,6 +36,9 @@ const items = [
   item('spa', '/spa'), item('half', '/half'), item('subdomain', '/to-app'), item('slow', '/slow', { username: 'mfabot', totp: totpSeed }), item('spa-code', '/spa-code', { username: 'mfabot', totp: totpSeed }), item('parallel', '/login', { password: pw() }),
   { name: 'www', login: { uris: [{ uri: 'https://www.shop.test/login' }], username: 'testbot', password } },
   item('injection', '/injection'), item('signup-link', '/create-account'), item('signup-only', '/join'), item('double', '/login'), item('double', '/login'),
+  // For run-find.sh: what a search must not tell
+  { ...item('noted', '/resetpath', { username: 'qzerika' }), notes: 'recovery qz7f3k9, use late' } as BitwardenItem,
+  { name: 'elsewhere', login: { uris: [{ uri: 'https://notes.test/login' }], username: 'testbot', password } } as BitwardenItem,
 ];
 const vaultKey = randomBytes(32).toString('base64');
 w('vault.jwe', await encryptVault(items, vaultKey)); w('vault.key', vaultKey); w('items.json', items);
@@ -44,10 +47,10 @@ w('canaries.json', { password, totpSeed, passkeyUrl: good.keyValue, passkeyStd: 
 
 const box = await generateKeyPair('ECDH-ES', { crv: 'X25519', extractable: true });
 w('browser-login.key.json', await exportJWK(box.privateKey)); w('recipients.json', { 'browser-login': await exportJWK(box.publicKey) });
-w('agent-browsers.json', { 'agent-a': 'http://10.231.2.10:9223', third: 'http://10.231.2.10:9223', fixed: 'http://10.231.2.10:9223', rogue: 'http://10.231.3.66:9223' });
+w('agent-browsers.json', { 'agent-a': 'http://10.231.2.10:9223', third: 'http://10.231.2.10:9223', fixed: 'http://10.231.2.10:9223', fresh: 'http://10.231.2.10:9223', rogue: 'http://10.231.3.66:9223' });
 
-const t = { agentA: token(), other: token(), third: token(), rogue: token(), fixed: token(), service: token(), login: token(), store: token(), mgmt: token() };
-w('login.token', t.login); w('store.token', t.store); w('service.token', t.service); w('agent-a.token', t.agentA); w('other.token', t.other); w('third.token', t.third); w('rogue.token', t.rogue); w('fixed.token', t.fixed);
+const t = { agentA: token(), other: token(), third: token(), rogue: token(), fixed: token(), fresh: token(), service: token(), login: token(), store: token(), mgmt: token() };
+w('login.token', t.login); w('store.token', t.store); w('service.token', t.service); w('agent-a.token', t.agentA); w('other.token', t.other); w('third.token', t.third); w('rogue.token', t.rogue); w('fixed.token', t.fixed); w('fresh.token', t.fresh);
 w('airlock.env', `MANAGEMENT_API_SECRET=${t.mgmt}\nLOGIN_TOKEN=${t.login}\nSTORE_TOKEN=${t.store}\n`);
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 w('airlock.yaml', `server:
@@ -58,10 +61,12 @@ w('airlock.yaml', `server:
   expose_tools_api: none
   management_api: { enabled: true, api_secret: "\${MANAGEMENT_API_SECRET}", host: 127.0.0.1, port: 4113, insecure_remote_bind: false, expose_hook_api: false }
 providers:
-  browser-login: { type: http, url: "http://browser-login:8080/mcp", request_timeout_ms: 600000, approval_receipt: { agent: browser-login, tools: [secrets/get] }, headers: { Authorization: "Bearer \${LOGIN_TOKEN}" } }
+  browser-login: { type: http, url: "http://browser-login:8080/mcp", request_timeout_ms: 600000, approval_receipt: { agent: browser-login, tools: [secrets/get], issued_for: [login] }, headers: { Authorization: "Bearer \${LOGIN_TOKEN}" } }
   secrets: { type: http, url: "http://secret-store:8080/mcp", headers: { Authorization: "Bearer \${STORE_TOKEN}" } }
   airlock: { type: builtin, enabled: false }
 agents:
+  # As shipped: find asks like everything else. The others have it on allow, so that their tests are only about login.
+  fresh: { token_sha256: "${sha(t.fresh)}", inherit_default: false, ask: [browser-login/find, browser-login/login], deny: [] }
   agent-a: { token_sha256: "${sha(t.agentA)}", inherit_default: false, allow: [browser-login/find], ask: [browser-login/login, secrets/search], deny: [] }
   other: { token_sha256: "${sha(t.other)}", inherit_default: false, allow: [browser-login/find], ask: [browser-login/login], deny: [] }
   third: { token_sha256: "${sha(t.third)}", inherit_default: false, allow: [browser-login/find], ask: [browser-login/login], deny: [] }

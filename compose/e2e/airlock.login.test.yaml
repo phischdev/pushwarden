@@ -1,9 +1,9 @@
 # Only for e2e/login.sh: the parts from login/airlock.yaml, with the agent of the test.
 providers:
-  browser-login: { type: http, url: "http://browser-login:8080/mcp", request_timeout_ms: 600000, approval_receipt: { agent: browser-login, tools: [secrets/get] }, headers: { Authorization: "Bearer ${LOGIN_TOKEN}" } }
+  browser-login: { type: http, url: "http://browser-login:8080/mcp", request_timeout_ms: 600000, approval_receipt: { agent: browser-login, tools: [secrets/get], issued_for: [login] }, headers: { Authorization: "Bearer ${LOGIN_TOKEN}" } }
   secrets: { type: http, url: "http://secret-store:8080/mcp", headers: { Authorization: "Bearer ${STORE_TOKEN}" } }
 tool_groups:
   browser-login: { match: "browser-login/*", levels: { read: { tools: [find] }, elevated: { tools: [login] } } }
 agents:
   browser-login: { allow: [secrets/resolve, secrets/refresh, secrets/get] }
-  e2e-agent: { services: [browser-login], allow: ["browser-login:read"], ask: [browser-login] }
+  e2e-agent: { services: [browser-login], ask: [browser-login] }

@@ -5,7 +5,7 @@
 Two exchangeable services behind PushWarden's gateway (Airlock) that let an agent log in to a website without ever seeing a password. You approve every login on your phone; the agent gets the session in its own browser, never the credentials.
 
 ```
-Agent ── find(query) ─────────────► gateway, no question ──► browser-login: name and website of the match
+Agent ── find(query) ─────────────► gateway, asks you ──────► browser-login: name and website of the match
 Agent ── login(entry, website) ──► gateway, asks you ──────► browser-login ── secrets/get + receipt ──► gateway ──► secret-store
                                                                   │ passkey / password / TOTP in its own Chromium
                                                                   └── session only ──► the agent's browser
@@ -42,7 +42,15 @@ Then:
 4. **Name the agents' browsers** in `login.agents`, one line per agent: `<agent name in airlock.yaml> <address>`, every address in a /24 of its own. `./warden login on` creates an internal network `warden-login-<agent>` for each. On the agent's side, a browser and `agent-relay` join that network; [`compose/login/agent-example.yaml`](../compose/login/agent-example.yaml) shows how. If the agent's browser restarts, restart its relay too.
 5. **Switch it on:** `./warden login on`. `./warden login off` removes the containers again and keeps keys and entries.
 
-The agent then calls `browser-login_read_find` with a name or address, and `browser-login_elevated_login` with what `find` returned. You approve on your phone; the agent's browser is logged in.
+The agent then calls `browser-login_read_find` with a name or address, and `browser-login_elevated_login` with what `find` returned. You approve both on your phone; the agent's browser is logged in.
+
+**Let `find` run by itself:** like every tool, `find` asks. For one agent, make a rule for the tool in the app when a `find` is waiting. Or put it into `airlock.yaml` and run `./warden apply`:
+
+```yaml
+  my-agent: { services: [browser-login], allow: ["browser-login:read"], ask: [browser-login] }
+```
+
+`login` keeps asking either way. The rule needs `issued_for: [login]` at `approval_receipt`, as in `login/airlock.yaml`; without it, a rule covers only the same search again. What the agent can then learn without you is under [Limits](#limits).
 
 **What the Compose variant does not do,** unlike the NixOS module: no firewall around the networks, and no test that they stay apart. The NixOS lock that refuses `secrets/get` and a login both on allow (`nix/login-lock.mjs`) does not run here either; the store still refuses every login without a receipt.
 
@@ -72,13 +80,13 @@ In `airlock.yaml`:
 ```yaml
 providers:
   # The name must be browser-login, secret-store checks it (LOGIN_TOOL in realm/login.yaml)
-  browser-login: { type: http, url: "http://browser-login:8080/mcp", request_timeout_ms: 600000, approval_receipt: { agent: browser-login, tools: [secrets/get] }, headers: { Authorization: "Bearer ${LOGIN_TOKEN}" } }
+  browser-login: { type: http, url: "http://browser-login:8080/mcp", request_timeout_ms: 600000, approval_receipt: { agent: browser-login, tools: [secrets/get], issued_for: [login] }, headers: { Authorization: "Bearer ${LOGIN_TOKEN}" } }
   secrets: { type: http, url: "http://secret-store:8080/mcp", headers: { Authorization: "Bearer ${STORE_TOKEN}" } }
 tool_groups:
   browser-login: { match: "browser-login/*", levels: { read: { tools: [find] }, elevated: { tools: [login] } } }
 agents:
   browser-login: { allow: [secrets/resolve, secrets/refresh, secrets/get] }
-  my-agent: { services: [browser-login], allow: ["browser-login:read"] }
+  my-agent: { services: [browser-login] }   # find and login ask
 ```
 
 With `services.warden.render`, tokens are added from `files.hashes`. With a finished `airlock.yaml` (`airlockConfig`), add `token_sha256` and `inherit_default: false` to each agent yourself.
@@ -90,16 +98,16 @@ On the agent's side, its browser container also joins the network `warden-login-
 ## Rules the setup must keep
 
 - Both services accept only the gateway (one bearer token per service). The gateway sets `_meta.authenticatedAgentId`; that is why it can be trusted.
-- In the gateway, the level `browser-login:elevated` asks (the default), `browser-login:read` is on `allow` for the agents that may use it. Only the agent `browser-login` gets `secrets/get`. Without a receipt, the store refuses anyway.
+- In the gateway, `find` and `login` ask (the default). `find` may run by itself for an agent, by a rule or `allow`; `login` never. `issued_for: [login]` keeps the two apart: only `login` needs an approval of exactly this call and gets a receipt. Only the agent `browser-login` gets `secrets/get`. Without a receipt, the store refuses anyway.
 - `browser-login` listens only in the network towards the gateway (`LISTEN`), not in the agents' networks.
 - Agents must not reach the Chromium of `browser-login`.
-- The gateway needs the Airlock patches `forward-cancel` and `approval-receipt` (`realm/airlock`). Without the first, an approval request stays open after the agent hangs up; without the second, the store opens nothing.
+- The gateway needs two changes from our Airlock fork, `fix/forward-cancel-upstream` and `patch/approval-receipt` ([list](../docs/patches.md)). Without the first, an approval request stays open after the agent hangs up; without the second, the store opens nothing.
 - The recipients' public keys come from the store's configuration, never from a request.
 
 ## Limits
 
-- `find` runs without a question. An agent with a browser of its own learns the name and website of a match, and whether a search term or site has exactly one entry, several (`ambiguous_entry`) or none. With Bitwarden the CLI also searches notes; their content never comes out, but whether a word occurs in them can be probed this way.
-- Search works as in Bitwarden's CLI (`src/secret-store/backend.ts`, `find`): a URL with `http(s)://` follows the autofill rules (`bw list items --url`), anything else is a search term as with `bw get` (`--search`: every word, ignoring case, in name, username or hostname). With several matches, an entry whose name is exactly the search term wins; otherwise `ambiguous_entry`. The pause after failed attempts counts per entry, not per search term.
+- `find` asks, unless you let an agent use it by itself. With an answer, an agent that has a browser of its own learns the name and website of a match, and whether a search term or address has exactly one entry; none and several both answer `entry_unavailable`, but a search without a match can take longer, because the store may sync first. So an agent that may use it without you can try out which names and host names are in the vault, also further addresses of an entry that `find` does not return. Usernames, notes and ids never decide the answer.
+- Search works as in Bitwarden's CLI (`src/secret-store/backend.ts`, `find`): a URL with `http(s)://` follows the autofill rules (`bw list items --url`), also those set per entry such as "starts with" or a regular expression, anything else is a search term (`--search`), of which only hits count that have every word in their name or hostname, ignoring case and accents. An entry cannot be found by its username, notes or id. With several matches, an entry whose name is exactly the search term wins; otherwise `ambiguous_entry`. The pause after failed attempts counts per entry, not per search term.
 - With Bitwarden, a name or address without a match makes the store sync, because the entry may be new. It does so at most once every 30 seconds: a new entry that `find` does not know yet is found when you ask again after that.
 - The agent can do with the handed-over session whatever the account may do.
 - `logged_in_unconfirmed`: the session was handed over, but the target page looks the same without it. The agent has to check itself.
@@ -120,7 +128,7 @@ npm ci --ignore-scripts && npm run typecheck && npm test
 Compose, end to end: `compose/e2e/login.sh` sets up with `./warden login`, lets an agent ask, denies once, approves once and checks that the agent's browser is logged in. It runs in a throwaway project with invented data and removes it again.
 
 NixOS, end to end (Docker, internal networks only, no published port, random data in `e2e/data`), against the shipped `realm/login.yaml` and the Nix images:
-`e2e/up.sh`, then `e2e/run-logins.sh` (single cases with `ONLY="simple totp"`), `PART=1 e2e/run-gate.sh`, `PART=2 e2e/run-gate.sh`, `e2e/run-patience.sh`. With Bitwarden: `STORE=bitwarden e2e/up.sh`, then `e2e/run-bitwarden.sh`. Clean up with `e2e/down.sh`.
+`e2e/up.sh`, then `e2e/run-logins.sh` (single cases with `ONLY="simple totp"`), `PART=1 e2e/run-gate.sh`, `PART=2 e2e/run-gate.sh`, `e2e/run-find.sh`, `e2e/run-find-asks.sh`, `e2e/run-patience.sh`. With Bitwarden: `STORE=bitwarden e2e/up.sh`, then `e2e/run-bitwarden.sh` and `e2e/run-find.sh`. Clean up with `e2e/down.sh`.
 `nix/login-firewall-test.nix` checks with the real NixOS firewall, in a network namespace of its own, that the networks do not reach the server.
 These need the image `wl-airlock:test`: `docker build -t wl-airlock:test realm/airlock`.
 

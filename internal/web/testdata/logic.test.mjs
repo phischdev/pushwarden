@@ -241,3 +241,12 @@ test('timeline: sets the width as scaleX and changes colour shortly before expir
   assert.equal(t.node.kids[0].style.transform, 'scaleX(0.1000)');
   assert.ok(t.node.classList.on.has('low'));
 });
+
+test('TestMiddleKeepsTheEnd', () => {
+  assert.equal(l.middle('living-room'), 'living-room');
+  const cut = l.middle('/sdcard/Download/moonfin-androidtv-v2.1.0-release.apk');
+  assert.ok(cut.startsWith('/sdcard') && cut.includes(' … ') && cut.endsWith('v2.1.0-release.apk'), cut);
+  assert.equal([...cut].length, 32);
+  assert.equal(l.middle('a\n\nb'), 'a b');
+  assert.ok(!l.middle('😀'.repeat(50)).includes('\ufffd'));
+});

@@ -4,6 +4,35 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-28
+
+Security release. Gateway: our Airlock fork at `a0fc4f8` ([what we changed](docs/patches.md)).
+
+**Make a backup before you update** ([how](docs/operations.md#backup)), and go back to 0.2.0 only with that backup: the gateway now stores blocks in a new form, and 0.2.0 does not apply them.
+
+### Security
+- Login modules with Bitwarden: `find` also matched notes, user names and ids. The answer never contained them, but whether a search had a hit was enough to guess them piece by piece, without an approval. Now only the name and the host names count. **If you keep recovery codes or PINs in notes and an agent could use `find`, consider replacing them.**
+- A block was stored so that an Airlock without our changes read it as an approval, for example after going back to an older build with the same database. It is now stored in a form that such an Airlock ignores. Existing blocks are converted at the first start.
+- Blocks, and so also Pause for a client, did not apply to MCP event subscriptions. They do now, also to subscriptions that are already open. Only clients with `events` in `airlock.yaml` were affected.
+- A block or approval for a whole level or service, made directly on a request through Airlock's API, was skipped after a restart. The app does not use this way. Such entries apply again after the update.
+
+### Added
+- `approval_receipt` takes `issued_for`: the provider's own names of the tools whose approval opens the follow-up call, for example `issued_for: [login]`. Only these need an approval of exactly one call; a rule in the app can now allow the provider's other tools. If the provider does not offer a name on the list, all its tools stay strict and the gateway's log says so. Without the field nothing changes ([#7](https://github.com/phischdev/pushwarden/issues/7)).
+- A rule from a waiting request can now cover **exactly these arguments** (the last step, `args`), or a tool or level for **everyone**.
+- "2 of 3 tools" in a rule from the config can be unfolded and names the tools, under Active and under Clients.
+
+### Changed
+- The gateway is built from [our fork of Airlock](https://github.com/phischdev/airlock), which follows Airlock's `main` (now `65b2639`, after 0.4.1). The patch files are gone; [docs/patches.md](docs/patches.md) lists the branches.
+- A result that Airlock holds back (`review_result`) is named as such in the app, which can only deny it. If it was held back, the log says so.
+- The request card is shorter and reads as a sentence: Who, May, What, Why. The arguments are one line to swipe through; a tap shows them in full, and long values scroll on their own.
+- Active rules also show the time that was picked (May: 15 min or always) and use the icons of the request card. The tab “Catalog” is now called “Tools”.
+- The request card no longer repeats the tool’s name at the server when the arguments are open. It is still in the “Tools” tab.
+- **Pre-configured** and the client view also show tools that a client reaches by name and not through a service, such as those of `browser-login`. The “Tools” tab no longer says that no client sees them.
+- Blocks from `airlock.yaml` for the tools of a service are now shown under Pre-configured. The page looked for a value that our gateway never sends, so it left them out.
+- Rules › Active has two areas: **Your rules**, and **Pre-configured** for what `airlock.yaml` always allows or blocks. The page no longer says that everything else asks you first, because some calls are blocked without asking.
+- Login modules: `find` asks like every other tool. The examples no longer put it on `allow`; take `allow: ["browser-login:read"]` out of your `airlock.yaml` to get the same. To let one agent use `find` by itself, add `issued_for: [login]` to `approval_receipt` and make a rule in the app, or keep the line for that agent ([how](login/README.md)).
+- Login modules: a search term matches the name and the host names of an entry.
+
 ## [0.2.0] - 2026-12-26
 
 Gateway: Airlock 0.4.1 with nineteen patches, one of them new ([list](docs/patches.md)). There was no 0.1.2.

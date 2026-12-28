@@ -10,6 +10,7 @@ test('ago', () => {
 
 test('summary also counts rules from the config', () => {
   assert.equal(c.summary({ services: [1], rules: [], fixed: [] }), '1 service · no rules');
+  assert.equal(c.summary({ services: [], rules: [], fixed: [1] }), 'no services · 1 rule');
   assert.equal(c.summary({ services: [1, 2], rules: [1], fixed: [1] }), '2 services · 2 rules');
 });
 

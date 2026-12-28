@@ -15,6 +15,8 @@ type crumbView struct {
 	On    bool   `json:"on,omitempty"`
 	// Claimed: only claimed by the agent (the session).
 	Claimed bool `json:"claimed,omitempty"`
+	// Kind picks the icon in the Rules tab: everyone, agent, session, node, tool or call.
+	Kind string `json:"kind,omitempty"`
 }
 
 // chosenView: what the user decided, on the same axes as the panel.

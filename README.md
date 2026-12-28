@@ -58,7 +58,7 @@ You should not have to approve the same harmless call twenty times. Tools are so
 | **ask** | waits until you decide on your phone or Mac; this is the default |
 | **block** | is refused without disturbing you; a block always wins |
 
-The configuration sets the start. From a waiting request you can turn your answer into a rule: for one agent, a group or this session, for one tool, a level or a whole service, for 15 minutes or always. Every rule is confirmed with your passkey and can be revoked. A tool that nobody has sorted yet is refused. See [rules](docs/rules.md).
+The configuration sets the start. From a waiting request you can turn your answer into a rule: for everyone, one agent or this session (for logins also a group), for exactly these arguments, one tool, a level or a whole service, for 15 minutes or always. Every rule is confirmed with your passkey and can be revoked. A tool that nobody has sorted yet is refused. See [rules](docs/rules.md).
 
 ## Quickstart
 
@@ -119,7 +119,7 @@ There has been no external security audit. Read [SECURITY.md](SECURITY.md) befor
 
 ## Changes to Airlock
 
-We run Airlock 0.4.1 with nineteen patches, all kept as plain files in [`realm/airlock`](realm/airlock). [docs/patches.md](docs/patches.md) lists each one, why it exists and what we reported upstream.
+The gateway is [our fork of Airlock](https://github.com/phischdev/airlock): Airlock's `main` plus our changes, one branch each. [docs/patches.md](docs/patches.md) lists each one, why it exists and what we reported upstream.
 
 ## Documentation
 

@@ -15,7 +15,7 @@ import (
 const (
 	ruleAllow, ruleDeny    = "allow", "deny"
 	ruleSession, ruleAgent = "session", "agent"
-	// Only where every call is approved one by one: "group:<name>" and all clients.
+	// All clients. "group:<name>" only where every call is approved one by one.
 	ruleGroup, ruleEveryone = "group:", "everyone"
 	ruleCall, ruleTool      = "call", "tool"
 	// ruleNode comes before a node of the tool tree, "node:firetv" or "node:firetv:elevated".
@@ -36,8 +36,7 @@ func ParseRule(l Level) (Rule, bool) {
 	}
 	r := Rule{p[1], p[2], p[3], p[4]}
 	group, isGroup := strings.CutPrefix(r.Who, ruleGroup)
-	many := r.Who == ruleEveryone || isGroup && group != ""
-	ok := (r.Dir == ruleAllow || r.Dir == ruleDeny) && (r.Who == ruleSession || r.Who == ruleAgent || many && r.What == ruleCall) &&
+	ok := (r.Dir == ruleAllow || r.Dir == ruleDeny) && (r.Who == ruleSession || r.Who == ruleAgent || r.Who == ruleEveryone || isGroup && group != "" && r.What == ruleCall) &&
 		(r.What == ruleCall || r.What == ruleTool || strings.HasPrefix(r.What, ruleNode) && len(r.What) > len(ruleNode)) &&
 		(r.Dur == rule15m || r.Dur == ruleAlways)
 	return r, ok
@@ -50,15 +49,14 @@ func ruleLevel(dir, who, what, dur string) Level {
 // ruleLevels returns all combinations that fit the request. Escalated requests can only be blocked, never
 // broadly approved (Airlock exempts them from broad approvals anyway).
 func ruleLevels(r airlock.Request) []Level {
-	whos := []string{ruleAgent}
+	whos := []string{ruleAgent, ruleEveryone}
 	if r.Session != "" {
-		whos = []string{ruleSession, ruleAgent}
+		whos = append(whos, ruleSession)
 	}
 	if r.OneByOne() {
 		return exactLevels(r)
 	}
-	// No separate "call" (same arguments): here the tool is the call.
-	whats := append([]string{ruleTool}, nodeWhats(r)...)
+	whats := append([]string{ruleCall, ruleTool}, nodeWhats(r)...)
 	dirs := []string{ruleAllow, ruleDeny}
 	if r.Escalated {
 		dirs = []string{ruleDeny}
@@ -178,9 +176,12 @@ func grantFor(l Level) (*airlock.Grant, error) {
 	return nil, ErrLevel
 }
 
-// nodeWho: Airlock creates a node only as a rule over lists. So it must be said who is meant: the client or the
-// session, named as Airlock names them in the request.
-func nodeWho(g *airlock.Grant, r airlock.Request) error {
+// nameTarget: Airlock creates a node, and anything for all clients, only as a rule over lists. So the rule must name
+// what it means: the tool, and with a node the client or the session, as Airlock names them in the request.
+func nameTarget(g *airlock.Grant, r airlock.Request) error {
+	if g != nil && g.Scope == "tool" && g.Who.Kind != "" {
+		g.Tool = r.Tool
+	}
 	if g == nil || g.Scope != "node" || g.Who.Kind != "" {
 		return nil
 	}

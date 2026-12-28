@@ -40,6 +40,8 @@ type nodeView struct {
 type unsortedView struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	// Callable: some client reaches it by name.
+	Callable bool `json:"callable,omitempty"`
 }
 
 type connectionView struct {
@@ -49,7 +51,7 @@ type connectionView struct {
 
 type catalogView struct {
 	Nodes []nodeView `json:"nodes"`
-	// Unsorted: tools that belong to no service; no client sees them. A tool in a service but in no level is in
+	// Unsorted: tools that belong to no service. A client reaches one only if its own entry names it. A tool in a service but in no level is in
 	// the tree, under “Unsorted” of that service.
 	Unsorted    []unsortedView   `json:"unsorted"`
 	Connections []connectionView `json:"connections"`
@@ -102,18 +104,24 @@ func (a *App) catalog(w http.ResponseWriter, r *http.Request) {
 
 func buildCatalog(p airlock.Policy, tools map[string]string, health airlock.Health) catalogView {
 	v := catalogView{Unsorted: []unsortedView{}, Connections: []connectionView{}}
-	sorted, providers := map[string]bool{}, map[string]bool{}
+	sorted, callable, providers := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, t := range p.Tools {
 		sorted[t.Original] = true
 		providers[providerOf(t.Original)] = true
+	}
+	for _, t := range p.Outside {
+		if slices.ContainsFunc(p.Agents, func(agent string) bool { return has(t, agent) }) {
+			callable[t.Original] = true
+			providers[providerOf(t.Original)] = true
+		}
 	}
 	root := policyTree(p, tools)
 	finish(&root)
 	v.Nodes = root.Children
 	for name, desc := range tools {
-		// Only servers that have a service; the tools of the probe server belong to none on purpose.
+		// Only servers that matter to a client; the tools of the probe server belong to no service on purpose.
 		if !sorted[name] && providers[providerOf(name)] {
-			v.Unsorted = append(v.Unsorted, unsortedView{short(name, nameLimit), desc})
+			v.Unsorted = append(v.Unsorted, unsortedView{short(name, nameLimit), desc, callable[name]})
 		}
 	}
 	slices.SortFunc(v.Unsorted, func(a, b unsortedView) int { return strings.Compare(a.Name, b.Name) })

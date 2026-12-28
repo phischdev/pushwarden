@@ -80,13 +80,24 @@ pending() {
 agent_page() { bot "warden-login-$AGENT" -e "import('/bot/cdp.mjs').then(async m=>{const c=await m.connect('http://$AGENT_ADDRESS:9223');const s=await c.attach((await c.pages())[0].targetId);await c.send('Page.enable',{},s);await c.send('Page.navigate',{url:'$1'},s);await new Promise(r=>setTimeout(r,1000));console.log((await c.send('Runtime.evaluate',{expression:'location.href+\" \"+document.title',returnByValue:true},s)).result?.value);process.exit(0)})"; }
 
 for _ in $(seq 60); do tools=$(call list '{}'); [[ "$tools" == *browser-login_elevated_login* ]] && break; sleep 1; done
-# Airlock names tools by service and level: browser-login_read_find runs, browser-login_elevated_login asks
+# Airlock names tools by service and level: browser-login_read_find, browser-login_elevated_login; both ask
 check "the agent sees find" "$tools" "browser-login_read_find"
 check "the agent sees login" "$tools" "browser-login_elevated_login"
 [[ "$tools" != *secrets* ]] && pass "the store is not listed for the agent" || fail "the agent sees the store: $tools"
 check "the agent's browser is not logged in yet" "$(agent_page https://shop.test/account)" "/login"
-found=$(call browser-login_read_find '{"query":"shop","_airlock":{"reason":"e2e"}}')
-check "find (no question)" "$found" '200 {'
+
+echo "== find asks, until it is on allow for this agent"
+find() { call browser-login_read_find '{"query":"shop","_airlock":{"reason":"e2e"}}' 120000; }
+find > e2e/login-data/find-denied.out &
+p=$(pending); check "find waits for you" "$p" "browser-login/find"
+gw POST "/hitl/deny/${p%% *}" > /dev/null; wait
+[[ "$(cat e2e/login-data/find-denied.out)" != *shop.test* ]] && pass "denied: the agent learns nothing" || fail "a denied find answered: $(cat e2e/login-data/find-denied.out)"
+find > e2e/login-data/find.out &
+p=$(pending); gw POST "/hitl/approve/${p%% *}" > /dev/null; wait
+check "approved: name and website" "$(cat e2e/login-data/find.out)" '200 {'
+sed -i "s|$AGENT: { services: \[browser-login\],|& allow: [\"browser-login:read\"],|" airlock.yaml; grep -q 'e2e-agent.*browser-login:read' airlock.yaml && ./warden apply > /dev/null
+for _ in $(seq 60); do [[ "$(call list '{}')" == *browser-login_elevated_login* ]] && break; sleep 1; done
+found=$(find); check "on allow: find runs by itself" "$found" '200 {'
 # find answers with the arguments for login; Airlock wants a reason for a call that asks
 args=$(bot none -e 'const a=JSON.parse(process.argv[1]);a._airlock={reason:"Log in to the test shop."};console.log(JSON.stringify(a))' "${found#200 }")
 

@@ -1,7 +1,8 @@
 // The card of one open request.
 import { button, el } from './dom.js';
 import { scrollBox } from './guard.js';
-import { timeline } from './logic.js';
+import { icon } from './icons.js';
+import { middle, timeline } from './logic.js';
 import { serverNow } from './state.js';
 
 export function setCovered(small, l) {
@@ -22,10 +23,12 @@ export function buildCard(card, r, on) {
   card.line = timeline(el, r.created, r.expires);
   card.line.update(serverNow());
   card.args = el('div', { class: 'args' });
+  card.open = false;
+  card.loadArgs = on.loadArgs;
   const main = r.levels.find((l) => l.primary);
   const body = r.rules && main ? withRules(card, act, main, on) : withLevels(card, act, main, on);
   card.node = el('article', { class: 'card', 'data-id': r.id, 'aria-labelledby': titleID(r) }, card.line.node, ...body);
-  buildArgs(card, on.loadArgs);
+  buildArgs(card);
 }
 
 const titleID = (r) => `t-${r.id}`;
@@ -33,33 +36,40 @@ const titleID = (r) => `t-${r.id}`;
 const loginHead = (r) => r.login && [el('h2', { id: titleID(r), class: 'login-title' }, r.login.title),
   el('div', { class: 'login-site' }, el('p', {}, r.login.website), el('small', {}, r.login.check))];
 
-const claimsAndNotices = (r) => [
-  ...r.groups.filter((g) => g.title !== 'verified').map((g) => el('div', { class: 'group claimed' }, el('h3', {}, g.title), scrollBox(g.title, facts(g)))),
-  r.escalation ? el('p', { class: 'notice warn' }, r.escalation) : null,
-  ...r.notices.map((n) => el('p', { class: 'notice warn' }, n)),
-];
+const axis = (label, ...content) => el('div', { class: 'axis' }, el('span', {}, label), ...content);
+
+const notices = (r) => [r.escalation, ...r.notices].filter(Boolean).map((n) => el('p', { class: 'notice warn' }, n));
+
+// why: what the agent claims, in the same form as the rows above it, and marked as only claimed.
+function why(r) {
+  const claimed = r.groups.find((g) => g.title !== 'verified');
+  if (!claimed) return null;
+  const only = claimed.facts.length === 1 && claimed.facts[0].label === 'Reason';
+  return axis('Why', el('div', { class: 'why' },
+    scrollBox('Why', only ? el('p', {}, claimed.facts[0].value) : facts(claimed)),
+    el('small', {}, icon('claimed'), claimed.title)));
+}
 
 // With rules, Who and What are the heading themselves: the path as breadcrumbs, nothing twice.
 function withRules(card, act, main, on) {
   const r = card.request, login = loginHead(r);
-  const panel = rulePanel(r, act, main, login ? null : titleID(r), on);
+  const panel = rulePanel(card, act, main, login ? null : titleID(r), on);
   card.names = panel.names;
-  // Who already shows the agent. What else Airlock has verified (name at the server, who triggered it) goes here.
-  const checked = { ...r.groups[0], facts: r.groups[0].facts.filter((f) => f.label !== 'Agent') };
-  return [el('div', { class: 'top' }, el('span', {}), card.time),
-    ...(login || []), panel.head,
-    checked.facts.length ? el('div', { class: 'group verified' }, el('h3', {}, checked.title), facts(checked)) : null,
-    card.args, ...claimsAndNotices(r), panel.node];
+  // Who already shows the agent. Who triggered it is verified too. The name at the server is in the catalog.
+  const by = r.groups[0].facts.find((f) => f.label === 'Started by');
+  return [el('div', { class: 'top' }, el('span', {}, ...(by ? [icon('verified'), `Started by ${by.value}`] : [])), card.time),
+    ...(login || []), panel.head, why(r), ...notices(r), panel.node];
 }
 
 function withLevels(card, act, main, on) {
   const r = card.request, login = loginHead(r), wide = r.levels.filter((l) => !l.primary && !l.rule);
   const name = login ? el('div', {}, ...login) : el('h2', { id: titleID(r) }, r.tool), who = facts(r.groups[0]);
   card.names = [name, who.querySelector('dd')];
+  card.pick = () => { card.open = !card.open; buildArgs(card); };
   return [el('div', { class: 'top' }, el('span', {}, r.chain || r.kind), card.time),
     name,
     el('div', { class: 'group verified' }, el('h3', {}, r.groups[0].title), who),
-    card.args, ...claimsAndNotices(r),
+    el('div', { class: 'panel' }, card.args, why(r)), ...notices(r),
     el('div', { class: 'row' },
       act('deny', 'deny', () => on.deny(r), r.deny),
       main ? act(main.level, 'primary', () => on.approve(r, main), main.label) : null),
@@ -67,57 +77,89 @@ function withLevels(card, act, main, on) {
       ...wide.map((l) => act(l.level, '', () => on.approve(r, l), l.label, el('small', { class: 'scope' }, l.scope), card.covered.get(l.level)))) : null];
 }
 
-// A panel with three axes (Who, What, Time): Who and What as breadcrumbs from wide to narrow (“agent-a › project-x”,
-// “firetv › elevated › install-apk”), Time “once · 15 min · always”.
-// Preselected are the narrowest step for What and the client (not the session) for Who; one tap on “Approve once” is
-// a plain single approval. Only levels the server names for this request can be sent, and it checks them again. The
-// session is only claimed by the agent and therefore dashed.
-function rulePanel(r, act, once, title, on) {
-  const pick = { who: (r.rules.who.find((o) => o.key === 'agent') || r.rules.who.at(-1)).key, what: r.rules.what.at(-1).key, dur: 'once' };
+const kindOf = (key) => (key.startsWith('group:') ? 'everyone' : key.startsWith('node:') ? 'node' : key);
+const DURATIONS = [{ key: 'once', label: 'ask', icon: 'ask' }, { key: '15m', label: '15 min', icon: 'time' }, { key: 'always', label: 'always', icon: 'always' }];
+
+// A panel that reads as a sentence: “Who agent-a May ask What firetv › elevated › install-apk › args”. Who and What are
+// breadcrumbs from wide to narrow. “ask” approves only this one call, so there the narrowest step is selected; picking
+// a wider one switches to 15 min, because it would change nothing for a single call. Going from “ask” to a duration
+// keeps the narrowest step: a rule never covers more than the user tapped. Only levels the server names for this
+// request can be sent, and it checks them again. The session is only claimed by the agent and therefore dashed.
+function rulePanel(card, act, once, title, on) {
+  const r = card.request;
+  const first = { who: (r.rules.who.find((o) => o.key === 'agent') || r.rules.who.at(-1)).key, what: r.rules.what.at(-1).key };
+  const pick = { ...first, dur: 'once' };
   const levelOf = (dir) => pick.dur === 'once' ? null : r.levels.find((l) => l.level === ['r', dir, pick.who, pick.what, pick.dur].join('|'));
   const allow = act('rule-allow', 'primary', () => pick.dur === 'once' ? on.approve(r, once) : levelOf('allow') && on.approve(r, levelOf('allow')), '');
   const block = act('rule-deny', 'deny', () => pick.dur === 'once' ? on.deny(r) : levelOf('deny') && on.approve(r, levelOf('deny')), '');
   const summary = el('p', { class: 'rule-summary', 'aria-live': 'polite' });
-  const rows = {};
+  const head = el('div', { class: 'panel' }), drawn = [];
+  // Without its own step for the arguments (none, or a login), unfolding selects nothing.
+  const hasArgs = r.rules.what.some((o) => o.key === 'call') && !r.login;
   const update = () => {
+    for (const draw of drawn) draw();
     const a = levelOf('allow'), d = levelOf('deny'), single = pick.dur === 'once';
     allow.hidden = !single && !a; block.hidden = !single && !d;
     allow.textContent = single ? 'Approve once' : 'Approve';
     block.textContent = single ? 'Deny' : pick.dur === 'always' ? 'Never' : 'Block';
-    summary.textContent = single ? 'Only this one call.' : !a && !d ? r.rules.neither || '' : [`${(a || d).label}`, a ? '' : r.rules.only_block].filter(Boolean).join('. ');
-    for (const k of ['who', 'what']) rows[k].classList.toggle('off', single);
+    summary.textContent = single ? 'Only this one call. Asks again next time.' : !a && !d ? r.rules.neither || '' : [`${(a || d).label}`, a ? '' : r.rules.only_block].filter(Boolean).join('. ');
+    head.classList.toggle('single', single);
   };
-  const row = (label, name, options, crumbs, id) => {
-    const group = el('div', { class: crumbs ? 'chips crumbs' : 'chips', role: 'radiogroup', 'aria-label': label, ...(id ? { id } : {}) });
-    const draw = () => group.replaceChildren(...options.flatMap((o, i) => [
-      crumbs && i ? el('span', { class: 'sep', 'aria-hidden': 'true' }, '›') : null,
-      el('button', {
-        type: 'button', class: ['chip', pick[name] === o.key ? 'on' : '', o.claimed ? 'claimed' : ''].filter(Boolean).join(' '),
-        role: 'radio', 'aria-checked': String(pick[name] === o.key), ...(o.claimed ? { title: 'claimed by the agent' } : {}),
-        onclick: () => { pick[name] = o.key; draw(); update(); },
-      }, o.label)].filter(Boolean)));
-    draw();
-    rows[name] = el('div', { class: 'axis' }, el('span', {}, label), group);
-    return rows[name];
+  const choose = (name, key) => {
+    if (name === 'dur') { if (key === 'once') Object.assign(pick, first); }
+    else if (name === 'what' && key === 'call' && hasArgs) return card.pick();
+    else {
+      if (pick.dur === 'once' && pick[name] !== key) pick.dur = '15m';
+      if (name === 'what') { card.open = false; buildArgs(card); }
+    }
+    pick[name] = key;
+    update();
   };
-  const who = row('Who', 'who', r.rules.who, true), what = row('What', 'what', r.rules.what, true, title);
-  const node = el('div', { class: 'rules' },
-    row('Time', 'dur', [{ key: 'once', label: 'once' }, { key: '15m', label: '15 min' }, { key: 'always', label: 'always' }], false),
-    summary, el('div', { class: 'row rule-buttons' }, block, allow));
+  card.pick = () => {
+    card.open = !hasArgs || pick.what === 'call' ? !card.open : true;
+    if (hasArgs) pick.what = 'call';
+    buildArgs(card);
+    update();
+  };
+  const row = (label, name, options, cls, id) => {
+    const group = el('div', { class: cls, role: 'radiogroup', 'aria-label': label, ...(id ? { id } : {}) }), crumbs = name !== 'dur';
+    const chips = options.map((o) => {
+      const args = hasArgs && name === 'what' && o.key === 'call';
+      return el('button', { type: 'button', role: 'radio', ...(o.claimed ? { title: 'claimed by the agent' } : {}), onclick: () => choose(name, o.key) },
+        icon(o.icon || kindOf(o.key)), args ? `${o.label} · ${r.args.total}` : o.label);
+    });
+    group.append(...chips.flatMap((c, i) => (crumbs && i ? [el('span', { class: 'sep', 'aria-hidden': 'true' }, '›'), c] : [c])));
+    drawn.push(() => options.forEach((o, i) => {
+      const chosen = pick[name] === o.key;
+      chips[i].className = ['chip', chosen ? 'on' : '', o.claimed ? 'claimed' : ''].filter(Boolean).join(' ');
+      chips[i].setAttribute('aria-checked', String(chosen));
+      if (hasArgs && name === 'what' && o.key === 'call') chips[i].setAttribute('aria-expanded', String(card.open));
+    }));
+    return axis(label, group);
+  };
+  const who = row('Who', 'who', r.rules.who, 'chips crumbs'), may = row('May', 'dur', DURATIONS, 'chips durations');
+  const what = row('What', 'what', r.rules.what, 'chips crumbs', title);
+  head.append(who, may, what, card.args);
   update();
-  return { head: el('div', { class: 'rules head' }, who, what), node, names: [who, what] };
+  return { head, node: el('div', { class: 'decide' }, summary, el('div', { class: 'row rule-buttons' }, block, allow)), names: [who, what] };
 }
 
-export function buildArgs(card, loadArgs) {
+// buildArgs: one line to swipe through, or with card.open every value in full below each other. Long values scroll on
+// their own, so that a long text cannot push the field after it (say, one more recipient) out of sight.
+export function buildArgs(card) {
   const r = card.request, a = card.full?.args || r.args;
   // No arguments: no space for them.
   card.args.hidden = Boolean(r.login) || !a.fields.length && !a.truncated;
-  const head = el('div', { class: r.args.truncated ? 'head cut' : 'head' }, el('h3', {}, 'Arguments'));
-  if (a.truncated) head.append(el('p', {}, a.hint), button('Load all', '', () => loadArgs(card)));
-  else if (card.full) head.append(el('p', {}, 'fully loaded'));
-  card.args.replaceChildren(head, scrollBox('Arguments', a.fields.length
-    ? el('dl', {}, ...a.fields.map((f) => el('div', {},
-      el('dt', {}, el('span', {}, f.key), el('span', {}, f.type + (f.cut ? ', truncated' : ''))),
-      f.value === '' ? el('dd', { class: 'none' }, 'empty text') : el('dd', {}, f.value + (f.cut ? ' …' : '')))))
-    : el('p', { class: 'none' }, 'none')));
+  card.args.classList.toggle('open', card.open);
+  const tap = () => { if (!String(getSelection())) card.pick(); };
+  const pill = (f) => {
+    const empty = f.value === '', text = empty ? 'empty text' : f.value + (f.cut ? ' …' : '');
+    const key = f.key ? el('span', { class: 'key' }, f.key) : null;
+    return card.open
+      ? el('div', { class: 'arg', title: f.type, onclick: tap }, key, scrollBox(f.key || 'Arguments', el('span', { class: empty ? 'none' : 'value' }, text)))
+      : el('button', { type: 'button', class: 'arg', 'aria-label': `${f.key} ${text}`, onclick: tap }, key, el('span', { class: empty ? 'none' : 'value' }, middle(text)));
+  };
+  const line = el('div', { class: 'args-line' }, ...a.fields.map(pill));
+  card.args.replaceChildren(line,
+    a.truncated ? el('div', { class: 'args-cut' }, el('p', {}, a.hint), button('Load all', '', () => card.loadArgs(card))) : '');
 }

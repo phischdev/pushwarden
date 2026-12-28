@@ -8,16 +8,19 @@ import (
 	"strings"
 )
 
-// Policy is what holds in Airlock for each agent and tool. Airlock computes it (patches "policy" and
-// "tool-groups"); Warden does not rebuild any precedence rules.
+// Policy is what holds in Airlock for each agent and tool. Airlock computes it (feat/policy-view and
+// patch/tool-groups-grants in our fork); Warden does not rebuild any precedence rules.
 //
-// Warden knows tools only through the tool tree (tool_groups in airlock.yaml): service › level › tool. Nodes
+// Warden sorts tools by the tool tree (tool_groups in airlock.yaml): service › level › tool. Nodes
 // are named as in Airlock, "firetv" (service) or "firetv:elevated" (level). A tool has its raw name
 // ("mcpjungle/fire-tv__install_apk"), which Airlock uses in requests, rules and the log.
 type Policy struct {
 	Agents []string
 	// Tools: all tools of the services, sorted by raw name. Empty without tool_groups.
 	Tools []PolicyTool
+	// Outside: tools that clients reach without a service (outside.go), sorted by Path. Only what the servers offer
+	// right now.
+	Outside []PolicyTool
 	// Services: the services with their levels, in the order of airlock.yaml.
 	Services []Service
 	// Groups: group -> clients, as assigned in the configuration.
@@ -45,15 +48,16 @@ type Level struct {
 type PolicyTool struct {
 	Original string // raw name, Airlock's internal name
 	Name     string // what the agent sees: firetv_elevated_install-apk
-	Service  string
+	Service  string // empty in Policy.Outside
 	Level    string // empty: not sorted into a level yet
-	// Path: for display, "firetv:elevated:install-apk", or "firetv:unsorted:foo" if not sorted.
+	// Path: for display, "firetv:elevated:install-apk", or "firetv:unsorted:foo" if not sorted. Without
+	// a service "server:tool".
 	Path      string
 	Available bool
 	// ExactOnly: only a single call can be approved. Broader approvals have no effect here, blocks do.
 	ExactOnly bool
 	// Agents: the base rule from the configuration, without rules from Warden; only clients that have this
-	// service.
+	// service, in Policy.Outside only those that reach the tool without one.
 	Agents map[string]Base
 }
 
@@ -97,6 +101,7 @@ type wireTool struct {
 type wirePolicy struct {
 	Agents []string            `json:"agents"`
 	Groups map[string][]string `json:"groups"`
+	Tools  []wireFlatTool      `json:"tools"`
 	Tree   *struct {
 		Services []Service           `json:"services"`
 		Agents   map[string][]string `json:"agents"`
@@ -125,6 +130,7 @@ func ParsePolicy(data []byte) (Policy, error) {
 func (w wirePolicy) policy() Policy {
 	p := Policy{Agents: w.Agents, Groups: w.Groups}
 	if w.Tree == nil {
+		p.Outside = outside(w.Tools, nil)
 		return p
 	}
 	p.Services, p.Has = w.Tree.Services, w.Tree.Agents
@@ -146,6 +152,7 @@ func (w wirePolicy) policy() Policy {
 		p.Tools = append(p.Tools, pt)
 	}
 	slices.SortFunc(p.Tools, func(a, b PolicyTool) int { return strings.Compare(a.Original, b.Original) })
+	p.Outside = outside(w.Tools, p.Tools)
 	return p
 }
 

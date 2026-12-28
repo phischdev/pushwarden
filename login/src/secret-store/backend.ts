@@ -20,8 +20,7 @@ export class NeedsSetup extends Error {}
 /**
  * Two ways to ask, both taken from Bitwarden's CLI:
  *   a URL with http(s)://   the entries that autofill on that page     (bw list items --url)
- *   anything else           a search term, as in `bw get password x`   (bw list items --search): each word, ignoring
- *                           case, somewhere in the name, the username or the host name of a website
+ *   anything else           a search term, as in `bw get password x`   (bw list items --search), but narrower, see search
  */
 export function siteOf(query: string): URL | null {
   const q = query.trim();
@@ -55,10 +54,17 @@ const hostOf = (uri: string): string | null => {
 const hosts = (item: BitwardenItem): string[] =>
   (item.login?.uris ?? []).flatMap((u) => (u.uri ? [hostOf(u.uri)] : [])).filter((h): h is string => h !== null);
 
-/** The CLI's basic search, for connectors without the CLI. Notes are not searched: no connector keeps them. */
+/** Case and accents do not count, as in the CLI. */
+const plain = (text: string): string => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+/**
+ * Every word somewhere in the name or the host name of a website. Every connector has to use this, also after a search of
+ * its own that looks at more: find can be on allow for an agent, and hit, several or none already is an answer. So only
+ * what the answer names anyway may decide it.
+ */
 export function search(items: BitwardenItem[], query: string): BitwardenItem[] {
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return items.filter((i) => words.every((w) => [i.name, i.login?.username ?? '', ...hosts(i)].some((t) => t.toLowerCase().includes(w))));
+  const words = plain(query).split(/\s+/).filter(Boolean);
+  return items.filter((i) => words.every((w) => [i.name, ...hosts(i)].some((t) => plain(t).includes(w))));
 }
 
 /**

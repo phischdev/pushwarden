@@ -68,7 +68,7 @@ func loginPath(tool string, l airlock.Login) []crumbView {
 // exactChoices: only the last step can be approved, the broader ones only blocked (decide.exactLevels). Groups and
 // all clients are offered, and the session last if the agent sends one.
 func exactChoices(r airlock.Request, ns []string) *rulesView {
-	rv := &rulesView{Who: []choiceView{{Key: "everyone", Label: "all clients"}},
+	rv := &rulesView{Who: []choiceView{{Key: "everyone", Label: "everyone"}},
 		OnlyBlock: "These calls are approved one at a time, so this can only be blocked.",
 		Neither:   "For more than one client, pick the last step under What."}
 	login := airlock.IsLogin(r.Tool)

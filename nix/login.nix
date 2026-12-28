@@ -5,7 +5,6 @@ let
   cfg = config.services.warden.login;
   image = import ./login-image.nix { inherit pkgs; };
   browserImage = import ./login-browser-image.nix { inherit pkgs; };
-  airlock = import ./airlock.nix { inherit pkgs; };
   storeDir = "/var/lib/realms/warden/secret-store";
   json = name: value: pkgs.writeText name (builtins.toJSON value);
   agents = lib.attrNames cfg.agentBrowsers;
@@ -72,10 +71,6 @@ in
       {
         assertion = lib.all (u: lib.hasInfix u (if config.services.warden.render.enable then builtins.toJSON config.services.warden.render.airlock else config.services.warden.renderedConfig)) [ "http://secret-store:8080/mcp" "http://browser-login:8080/mcp" ];
         message = "services.warden.login: airlock.yaml does not know secret-store or browser-login, see login/README.md.";
-      }
-      {
-        assertion = lib.all (p: lib.elem p airlock.patches) [ "forward-cancel" "approval-receipt" ];
-        message = "services.warden.login needs the Airlock patches forward-cancel (otherwise requests stay open that nobody waits for) and approval-receipt (without a receipt, secret-store opens nothing).";
       }
     ];
   } ]);

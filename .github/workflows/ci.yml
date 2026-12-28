@@ -51,6 +51,16 @@ jobs:
       # shellcheck is part of the runner image
       - run: shellcheck -s bash -S warning compose/warden compose/login/warden-login $(git ls-files 'compose/*.sh' 'nix/*.sh' 'realm/*.sh')
       - run: shellcheck -s bash -S error $(git ls-files 'login/*.sh')
+  fork:
+    # The commit we build has to be tagged in the fork, otherwise it can disappear after a rebase there
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: |
+          rev=$(sed -nE 's/^ADD .*airlock\.git#([0-9a-f]{40}) .*/\1/p' realm/airlock/Dockerfile)
+          git ls-remote --tags https://github.com/phischdev/airlock 'pushwarden-*' | grep "^${rev:?}"
   nix:
     runs-on: ubuntu-latest
     timeout-minutes: 40

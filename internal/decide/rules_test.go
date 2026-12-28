@@ -42,12 +42,15 @@ func TestRuleLevelsFollowTheRequest(t *testing.T) {
 	if slices.Contains(ls, "r|allow|session|tool|15m") {
 		t.Error("no session, so no session level")
 	}
-	if slices.Contains(ls, "r|deny|agent|call|always") || !slices.Contains(ls, "r|allow|agent|tool|15m") {
-		t.Error(ls)
+	for _, l := range []Level{"r|deny|agent|call|always", "r|allow|agent|call|15m", "r|allow|agent|tool|15m", "r|allow|everyone|tool|always"} {
+		if !slices.Contains(ls, l) {
+			t.Error("missing:", l)
+		}
 	}
 	r.Session, r.Nodes = "agent-a:project-x", []string{"mail", "mail:send"}
 	ls = e.d.Levels(r)
-	for _, l := range []Level{"r|allow|session|tool|15m", "r|deny|session|node:mail:send|always", "r|allow|agent|node:mail|15m"} {
+	for _, l := range []Level{"r|allow|session|tool|15m", "r|deny|session|node:mail:send|always", "r|allow|agent|node:mail|15m",
+		"r|allow|session|call|always", "r|deny|everyone|node:mail:send|15m"} {
 		if !slices.Contains(ls, l) {
 			t.Error("missing:", l)
 		}
@@ -110,19 +113,32 @@ func TestRuleNeedsTheShownLevel(t *testing.T) {
 func TestNodeGrantNamesWho(t *testing.T) {
 	r := airlock.Request{AgentID: "a", Session: "a:x", SessionID: "s9"}
 	g, _ := grantFor("r|allow|session|node:tv:read|15m")
-	if err := nodeWho(g, r); err != nil || g.Who != (airlock.Node{Kind: "session", Name: "a", Session: "s9"}) || g.SessionOnly || g.Node != "tv:read" {
+	if err := nameTarget(g, r); err != nil || g.Who != (airlock.Node{Kind: "session", Name: "a", Session: "s9"}) || g.SessionOnly || g.Node != "tv:read" {
 		t.Errorf("%+v %v", g, err)
 	}
 	g, _ = grantFor("r|deny|agent|node:tv|always")
-	if err := nodeWho(g, r); err != nil || g.Who != (airlock.Node{Kind: "agent", Name: "a"}) || !g.Deny {
+	if err := nameTarget(g, r); err != nil || g.Who != (airlock.Node{Kind: "agent", Name: "a"}) || !g.Deny {
 		t.Errorf("%+v %v", g, err)
 	}
 	g, _ = grantFor("r|allow|session|node:tv|15m")
-	if err := nodeWho(g, airlock.Request{AgentID: "a", Session: "a:x"}); err == nil {
+	if err := nameTarget(g, airlock.Request{AgentID: "a", Session: "a:x"}); err == nil {
 		t.Error("without Airlock's session")
 	}
 	g, _ = grantFor("r|allow|session|tool|15m")
-	if nodeWho(g, r); g.Who.Kind != "" || !g.SessionOnly {
+	if nameTarget(g, r); g.Who.Kind != "" || !g.SessionOnly {
 		t.Error("a tool stays on the request")
+	}
+}
+
+// For all clients, Airlock takes the tool only from the rule, so it is named there. Alone it stays on the request.
+func TestToolForEveryoneNamesTheTool(t *testing.T) {
+	r := airlock.Request{AgentID: "a", Tool: "mj/tv__key"}
+	g, _ := grantFor("r|allow|everyone|tool|15m")
+	if err := nameTarget(g, r); err != nil || g.Tool != "mj/tv__key" || g.Who != (airlock.Node{Kind: "everyone"}) {
+		t.Errorf("%+v %v", g, err)
+	}
+	g, _ = grantFor("r|allow|agent|tool|15m")
+	if nameTarget(g, r); g.Tool != "" {
+		t.Errorf("%+v", g)
 	}
 }

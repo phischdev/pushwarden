@@ -105,7 +105,7 @@ func clash(units []unit, what []airlock.Node, rules []airlock.Rule, p airlock.Po
 		}
 	}
 	lost, kept, by := map[string]bool{}, false, ""
-	for _, t := range p.Tools {
+	for _, t := range slices.Concat(p.Tools, p.Outside) {
 		if !hits(p, what, t, false) {
 			continue
 		}
@@ -114,7 +114,8 @@ func clash(units []unit, what []airlock.Node, rules []airlock.Rule, p airlock.Po
 			case airlock.DecisionNone, "":
 				continue
 			case airlock.DecisionDeny:
-				if tellsNone(p) {
+				// Tools without a level are forbidden for everyone, that is no ban of this client.
+				if t.Service == "" || t.Level != "" {
 					lost[t.Original] = true
 				}
 				continue
@@ -146,7 +147,7 @@ func clash(units []unit, what []airlock.Node, rules []airlock.Rule, p airlock.Po
 	if !kept {
 		v.Kind, v.Text = "none", "No effect: completely blocked"
 	} else {
-		v.Text = "Partly blocked: " + listed(cover(policyTree(p, nil), nil, lost))
+		v.Text = "Partly blocked: " + inWords(p, lost)
 	}
 	if by == "" {
 		v.Text += " (set in config)"
@@ -162,13 +163,14 @@ func reachOf(g airlock.Rule, rules []airlock.Rule, p airlock.Policy) *clashView 
 		return clash(units, g.What, rules, p)
 	}
 	asks, rest := map[string]bool{}, p
-	rest.Tools = slices.DeleteFunc(slices.Clone(p.Tools), func(t airlock.PolicyTool) bool {
+	broad := func(t airlock.PolicyTool) bool {
 		if t.ExactOnly && hits(p, g.What, t, g.Deny) && slices.ContainsFunc(units, func(u unit) bool { return has(t, u.agent) }) {
 			asks[t.Original] = true
 		}
-		return t.ExactOnly
-	})
-	if len(asks) > 0 && !slices.ContainsFunc(rest.Tools, func(t airlock.PolicyTool) bool {
+		return !t.ExactOnly
+	}
+	rest.Tools, rest.Outside = where(p.Tools, broad), where(p.Outside, broad)
+	if len(asks) > 0 && !slices.ContainsFunc(slices.Concat(rest.Tools, rest.Outside), func(t airlock.PolicyTool) bool {
 		return hits(p, g.What, t, g.Deny) && slices.ContainsFunc(units, func(u unit) bool { return has(t, u.agent) })
 	}) {
 		return &clashView{Kind: "none", Text: "No effect: these calls are approved one at a time"}
@@ -176,7 +178,7 @@ func reachOf(g airlock.Rule, rules []airlock.Rule, p airlock.Policy) *clashView 
 	if c := clash(units, g.What, rules, rest); c != nil || len(asks) == 0 {
 		return c
 	}
-	return &clashView{Kind: "part", Text: "Still asks you: " + listed(cover(policyTree(p, nil), nil, asks))}
+	return &clashView{Kind: "part", Text: "Still asks you: " + inWords(p, asks)}
 }
 
 // listed names at most two levels; the rest is a number.

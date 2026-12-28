@@ -16,8 +16,8 @@ import (
 type Config struct {
 	// CallGrants allows "session" and "15m"; Airlock 0.4.1 does not know the scope "call" yet.
 	CallGrants bool
-	// Rules: rule levels with three axes (who, what, how long; allow and block). Needs Airlock with the Warden
-	// patches grant-this-call and deny-grants, so it can be switched off (WARDEN_RULES).
+	// Rules: rule levels with three axes (who, what, how long; allow and block). Needs our Airlock fork
+	// (feat/grant-call-scope and patch/deny-grants), so it can be switched off (WARDEN_RULES).
 	Rules bool
 	// Harmless: exact tool names that may use "tool15m".
 	Harmless map[string]struct{}

@@ -134,7 +134,7 @@ func (d *Decider) finish(ctx context.Context, sessionID, requestID string, body 
 	if err != nil {
 		return none, false, err
 	}
-	if err := nodeWho(grant, r); err != nil {
+	if err := nameTarget(grant, r); err != nil {
 		return none, false, err
 	}
 	return d.approveOnce(ctx, c, gen, reqs, r, grant, *entry)

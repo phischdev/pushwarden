@@ -2,7 +2,7 @@
   "providers": {
     "browser-login": {
       "type": "http", "url": "http://browser-login:8080/mcp", "request_timeout_ms": 600000,
-      "approval_receipt": { "agent": "browser-login", "tools": ["secrets/get"] },
+      "approval_receipt": { "agent": "browser-login", "tools": ["secrets/get"], "issued_for": ["login"] },
       "headers": { "Authorization": "Bearer ${LOGIN_TOKEN}" }
     },
     "secrets": { "type": "http", "url": "http://secret-store:8080/mcp", "headers": { "Authorization": "Bearer ${STORE_TOKEN}" } }
@@ -12,6 +12,6 @@
   },
   "agents": {
     "browser-login": { "allow": ["secrets/resolve", "secrets/refresh", "secrets/get"] },
-    "agent-a": { "services": ["browser-login"], "allow": ["browser-login:read"] }
+    "agent-a": { "services": ["browser-login"] }
   }
 }

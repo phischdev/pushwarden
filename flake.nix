@@ -1,5 +1,5 @@
 {
-  description = "Warden: approvals for tool calls (Airlock with patches and an approval app)";
+  description = "Warden: approvals for tool calls (a fork of Airlock and an approval app)";
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
   outputs = { self, nixpkgs }:
     let
@@ -13,7 +13,7 @@
       loginExampleAirlock = ./nix/login-example-airlock.json;
     in {
       nixosModules.default = import ./nix/module.nix self;
-      # After every Airlock update: nix flake check (the patches apply, their tests run)
+      # After every change in the Airlock fork: nix flake check (its tests run)
       checks.x86_64-linux = {
         # warden render in the module: the example goes through render and Airlock's check, the unit builds.
         render-example = airlock.renderCheck { inherit warden; wardenYaml = renderExample; providersYaml = renderExampleAirlock; };
@@ -40,7 +40,7 @@
           if grep -nE '@[A-Za-z]+@' $compose; then echo "placeholder left in compose.yaml"; exit 1; fi
           touch $out
         '';
-        airlock-patches = airlock.patchTests;
+        airlock-tests = airlock.tests;
       };
       # Go for development and tests only; installs nothing in the system.
       devShells.x86_64-linux.default = pkgs.mkShell { packages = [ pkgs.go_1_26 pkgs.gcc pkgs.nodejs ]; };

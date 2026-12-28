@@ -1,0 +1,194 @@
+{
+ "agents": [
+  "agent-a",
+  "agent-b"
+ ],
+ "groups": {
+  "coding": [
+   "agent-a",
+   "agent-b"
+  ]
+ },
+ "tools": [
+  {
+   "name": "jungle/tv__install_apk",
+   "available": true,
+   "exactOnly": false,
+   "profiles": [],
+   "agents": {
+    "agent-a": {
+     "base": "ask"
+    },
+    "agent-b": {
+     "base": "none"
+    }
+   }
+  },
+  {
+   "name": "jungle/tv__new",
+   "available": true,
+   "exactOnly": false,
+   "profiles": [],
+   "agents": {
+    "agent-a": {
+     "base": "none"
+    },
+    "agent-b": {
+     "base": "none"
+    }
+   }
+  },
+  {
+   "name": "jungle/tv__shot",
+   "available": true,
+   "exactOnly": false,
+   "profiles": [],
+   "agents": {
+    "agent-a": {
+     "base": "ask"
+    },
+    "agent-b": {
+     "base": "none"
+    }
+   }
+  },
+  {
+   "name": "mail/delete",
+   "available": true,
+   "exactOnly": false,
+   "profiles": [],
+   "agents": {
+    "agent-a": {
+     "base": "none"
+    },
+    "agent-b": {
+     "base": "deny"
+    }
+   }
+  },
+  {
+   "name": "mail/post",
+   "alias_of": "mail/send",
+   "available": true,
+   "exactOnly": false,
+   "profiles": [],
+   "agents": {
+    "agent-a": {
+     "base": "none"
+    },
+    "agent-b": {
+     "base": "ask"
+    }
+   }
+  },
+  {
+   "name": "mail/read",
+   "available": true,
+   "exactOnly": false,
+   "profiles": [
+    "mail"
+   ],
+   "agents": {
+    "agent-a": {
+     "base": "none"
+    },
+    "agent-b": {
+     "base": "ask"
+    }
+   }
+  },
+  {
+   "name": "mail/send",
+   "available": true,
+   "exactOnly": false,
+   "profiles": [
+    "mail"
+   ],
+   "agents": {
+    "agent-a": {
+     "base": "none"
+    },
+    "agent-b": {
+     "base": "ask"
+    }
+   }
+  }
+ ],
+ "tree": {
+  "services": [
+   {
+    "id": "tv",
+    "match": [
+     "jungle/tv__*"
+    ],
+    "fallback": false,
+    "levels": [
+     {
+      "id": "read",
+      "includes": [],
+      "covers": [
+       "read"
+      ]
+     },
+     {
+      "id": "elevated",
+      "includes": [
+       "read"
+      ],
+      "covers": [
+       "elevated",
+       "read"
+      ]
+     }
+    ]
+   }
+  ],
+  "agents": {
+   "agent-a": [
+    "tv"
+   ]
+  },
+  "tools": [
+   {
+    "tool": "jungle/tv__install_apk",
+    "name": "tv_elevated_install-apk",
+    "service": "tv",
+    "level": "elevated",
+    "available": true,
+    "exactOnly": false,
+    "agents": {
+     "agent-a": {
+      "base": "ask"
+     }
+    }
+   },
+   {
+    "tool": "jungle/tv__new",
+    "name": "tv_unsorted_new",
+    "service": "tv",
+    "level": null,
+    "available": true,
+    "exactOnly": false,
+    "agents": {
+     "agent-a": {
+      "base": "deny",
+      "reason": "not sorted into a level yet"
+     }
+    }
+   },
+   {
+    "tool": "jungle/tv__shot",
+    "name": "tv_read_shot",
+    "service": "tv",
+    "level": "read",
+    "available": true,
+    "exactOnly": false,
+    "agents": {
+     "agent-a": {
+      "base": "ask"
+     }
+    }
+   }
+  ]
+ }
+}

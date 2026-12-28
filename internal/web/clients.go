@@ -35,7 +35,9 @@ type clientNode struct {
 
 type clientDetail struct {
 	Services []serviceView `json:"services"`
-	Rules    []ruleView    `json:"rules"`
+	// Outside: what the client reaches without a service.
+	Outside []outsideView `json:"outside"`
+	Rules   []ruleView    `json:"rules"`
 	// Fixed: what the configuration always allows or forbids this client.
 	Fixed []configRuleView `json:"fixed"`
 	// Active: start of the last call; missing if the audit log has none.
@@ -77,7 +79,7 @@ func (a *App) clients(w http.ResponseWriter, r *http.Request) {
 	}
 	root, fixed := policyTree(p, nil), buildConfigRules(p, list)
 	fill(nodes, func(agent string) *clientDetail {
-		d := &clientDetail{Services: servicesOf(root, p, agent), Rules: rulesFor(agent, p, list, decisions, names),
+		d := &clientDetail{Services: servicesOf(root, p, agent), Outside: outsideOf(p, agent), Rules: rulesFor(agent, p, list, decisions, names),
 			Fixed: slices.DeleteFunc(slices.Clone(fixed), func(c configRuleView) bool { return c.agent != agent })}
 		d.Paused = pausedBy(list, p, agent)
 		if at := active[agent]; !at.IsZero() {
@@ -90,12 +92,12 @@ func (a *App) clients(w http.ResponseWriter, r *http.Request) {
 
 const clientKey, groupKey = "a:", "g:"
 
-// clientTree: groups, and clients without a group, by name. A client without a single sorted tool is left out. A
+// clientTree: groups, and clients without a group, by name. A client without a single tool it may call is left out. A
 // client in several groups is listed under the first.
 func clientTree(p airlock.Policy) []clientNode {
 	groups := map[string][]string{}
 	for _, agent := range slices.Sorted(slices.Values(p.Agents)) {
-		if slices.ContainsFunc(p.Tools, func(t airlock.PolicyTool) bool { return has(t, agent) }) {
+		if slices.ContainsFunc(slices.Concat(p.Tools, p.Outside), func(t airlock.PolicyTool) bool { return has(t, agent) }) {
 			g := groupsOf(p, agent)
 			name := ""
 			if len(g) > 0 {

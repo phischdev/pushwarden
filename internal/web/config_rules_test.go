@@ -30,16 +30,21 @@ func TestConfigRules(t *testing.T) {
 
 	var got []string
 	for _, r := range buildConfigRules(p, nil) {
-		got = append(got, r.Text)
+		got = append(got, strings.TrimSpace(r.Text+" "+strings.Join(r.Tools, ",")))
+		single := strings.HasSuffix(r.Text, "› run")
+		if kind := r.What[len(r.What)-1].Kind; (kind == "tool") != (single || r.Tools != nil) || r.What[0].Kind != "node" {
+			t.Errorf("%s: icon %q", r.Text, kind)
+		}
 	}
+	// Only a count needs the names of the tools next to it.
 	// Clients that are only asked or have nothing (“asks”, “test”) are left out.
 	want := `group may never use tv › normal
 group may never use mail
 one may always use tv › admin › run
-part may always use tv › admin › 2 of 3 tools
-split may never use tv › admin › 2 of 3 tools
+part may always use tv › admin › 2 of 3 tools install,run
+split may never use tv › admin › 2 of 3 tools install,run
 split may always use tv › normal
-z-all may always use everything`
+z-all may always use every service`
 	if g := strings.Join(got, "\n"); g != want {
 		t.Errorf("\n%s\nwant\n%s", g, want)
 	}
@@ -51,15 +56,15 @@ func TestConfigRulesRoute(t *testing.T) {
 	s.app.cfg.Airlock = &catalogAirlock{fakeAirlock: s.al, policy: policySample}
 	raw := s.b.want(200, "GET", "/api/rules/config", "").Body.String()
 	// The test client has no access anywhere, so it is left out.
-	if want := `[{"deny":false,"text":"agent-a may always use tv › admin","who":[{"label":"agent-a","on":true}],"what":[{"label":"tv"},{"label":"admin","on":true}]}]`; strings.TrimSpace(raw) != want {
+	if want := `[{"deny":false,"text":"agent-a may always use tv › admin","who":[{"label":"agent-a","on":true,"kind":"agent"}],"what":[{"label":"tv","kind":"node"},{"label":"admin","on":true,"kind":"node"}]}]`; strings.TrimSpace(raw) != want {
 		t.Errorf("%s", raw)
 	}
 }
 
-// Older Airlock: “deny” there mostly means “does not have it”. A fixed allow stays visible anyway.
-func TestConfigRulesWithoutNone(t *testing.T) {
+// Airlock's tree lists only clients that have the service and never says “none”. Its “deny” is a real ban.
+func TestConfigRulesShowBansWithoutNone(t *testing.T) {
 	p := treeOf(t, []string{"a", "b"}, nil, nil, tt{path: "tv/x:y", agents: map[string]string{"a": "deny", "b": "allow"}})
-	if got := buildConfigRules(p, nil); len(got) != 1 || got[0].Deny || got[0].Who[0].Label != "b" {
+	if got := buildConfigRules(p, nil); len(got) != 2 || !got[0].Deny || got[0].Who[0].Label != "a" || got[1].Deny {
 		t.Errorf("%+v", got)
 	}
 }

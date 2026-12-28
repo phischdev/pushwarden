@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { env } from '../shared/env.ts';
-import { AmbiguousEntry, one, siteOf } from './backend.ts';
+import { AmbiguousEntry, one, search, siteOf } from './backend.ts';
 import type { BitwardenItem } from './item.ts';
 
 export type ReadRequest = { want: 'sync' } | { want: 'names' } | { want: 'item'; query: string };
@@ -55,7 +55,8 @@ async function answer(request: ReadRequest, run: Cli): Promise<ReadAnswer> {
     // After a new master password the CLI is logged out; anything else is the network
     return { status: (await state(run)) === 'unauthenticated' ? 'needs_setup' : 'unreachable' };
   }
-  // The CLI matches itself (backend.ts, find): a URL by its autofill rules, anything else by its search
+  // The CLI matches a URL by its autofill rules, anything else by its search. That one also looks at usernames, notes and
+  // ids, so search() from backend.ts decides which of its hits count, before anything is said about how many there are.
   const list = await run(
     request.want === 'names' ? ['list', 'items'] : siteOf(request.query) ? ['list', 'items', '--url', request.query.trim()] : ['list', 'items', '--search', request.query],
   );
@@ -66,7 +67,7 @@ async function answer(request: ReadRequest, run: Cli): Promise<ReadAnswer> {
   const items = logins(JSON.parse(list.out) as FullItem[]);
   if (request.want === 'names') return { status: 'ok', names: items.map((i) => i.name) };
   try {
-    return { status: 'ok', item: one(items, request.query) };
+    return { status: 'ok', item: one(siteOf(request.query) ? items : search(items, request.query), request.query) };
   } catch (error) {
     if (error instanceof AmbiguousEntry) return { status: 'ambiguous' };
     throw error;
